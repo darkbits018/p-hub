@@ -8,6 +8,7 @@ import {
   Layers,
   LogOut,
   Plus,
+  Sparkles,
   Terminal,
   Zap,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { ProjectSheet } from './components/ProjectSheet';
 import { QuickAddModal } from './components/QuickAddModal';
 import { AuthScreen } from './components/AuthScreen';
+import { OnboardingModal } from './components/OnboardingModal';
 
 type Tab = 'overview' | 'projects' | 'tasks' | 'activity';
 
@@ -43,6 +45,7 @@ export default function App() {
   const [pillarFilter, setPillarFilter] = useState<Pillar | 'all'>('all');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [mcpOpen, setMcpOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddMode, setQuickAddMode] = useState<'project' | 'task' | 'log'>('task');
@@ -220,6 +223,20 @@ export default function App() {
     toast.success(`Status set to ${status}`);
   };
 
+  const mergeProject = async (sourceId: string, targetProjectId: string) => {
+    const res = await fetch(`/api/projects/${sourceId}/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ targetProjectId }),
+    });
+    if (res.ok) {
+      setHub(await res.json());
+      setSelectedProjectId(targetProjectId);
+      toast.success('Merged duplicate project');
+    }
+  };
+
   const activeFocusProject = hub.projects.find((p) => p.status === 'active') || hub.projects[0];
 
   if (!authChecked) {
@@ -279,6 +296,13 @@ export default function App() {
             >
               <CommandIcon className="w-3.5 h-3.5" />
               <span className="font-mono-tech text-[11px]">⌘K</span>
+            </button>
+            <button
+              onClick={() => setOnboardingOpen(true)}
+              className="pressable inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/12 text-xs font-semibold text-[#CFC7C0]"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
+              Onboard
             </button>
             <button
               onClick={() => setMcpOpen(true)}
@@ -657,6 +681,7 @@ export default function App() {
       {/* Modals, Sheets & Command Palette */}
       <ProjectSheet
         project={selectedProject}
+        allProjects={hub.projects}
         tasks={hub.tasks.filter((t) => t.projectId === selectedProject?.id)}
         logs={hub.logs.filter((l) => l.projectId === selectedProject?.id)}
         onClose={() => setSelectedProjectId(null)}
@@ -665,6 +690,13 @@ export default function App() {
         onDeleteTask={deleteTask}
         onAddLog={addLog}
         onUpdateProjectStatus={updateProjectStatus}
+        onMergeProject={mergeProject}
+      />
+
+      <OnboardingModal
+        open={onboardingOpen}
+        onOpenChange={setOnboardingOpen}
+        configs={mcpConfigs}
       />
 
       <McpModal

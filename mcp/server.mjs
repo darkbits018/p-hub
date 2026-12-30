@@ -118,6 +118,7 @@ server.tool(
     status: ProjectStatusEnum.default('active'),
     summary: z.string().default(''),
     repoOrPath: z.string().optional(),
+    gitRemote: z.string().optional(),
     conversationId: z.string().optional(),
   },
   async (args) => {

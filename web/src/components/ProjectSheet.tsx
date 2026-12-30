@@ -6,6 +6,7 @@ import { PILLAR_META } from '../types';
 
 interface ProjectSheetProps {
   project: Project | null;
+  allProjects: Project[];
   tasks: Task[];
   logs: LogEntry[];
   onClose: () => void;
@@ -14,10 +15,12 @@ interface ProjectSheetProps {
   onDeleteTask: (taskId: string) => Promise<void>;
   onAddLog: (projectId: string, message: string, type: LogType) => Promise<void>;
   onUpdateProjectStatus: (projectId: string, status: ProjectStatus) => Promise<void>;
+  onMergeProject: (sourceId: string, targetId: string) => Promise<void>;
 }
 
 export function ProjectSheet({
   project,
+  allProjects,
   tasks,
   logs,
   onClose,
@@ -26,11 +29,13 @@ export function ProjectSheet({
   onDeleteTask,
   onAddLog,
   onUpdateProjectStatus,
+  onMergeProject,
 }: ProjectSheetProps) {
   const [taskTitle, setTaskTitle] = useState('');
   const [taskPriority, setTaskPriority] = useState<Priority>('medium');
   const [logMessage, setLogMessage] = useState('');
   const [logType, setLogType] = useState<LogType>('update');
+  const [mergeTargetId, setMergeTargetId] = useState('');
 
   const meta = project ? PILLAR_META[project.pillar] : null;
 
@@ -256,6 +261,43 @@ export function ProjectSheet({
                 ))}
               </div>
             </div>
+
+            {/* Merge duplicate project */}
+            {allProjects.filter((p) => p.id !== project.id).length > 0 && (
+              <div className="pt-4 border-t border-white/10 space-y-2">
+                <span className="font-mono-tech text-[11px] uppercase tracking-wider text-[#A39A92]">
+                  MERGE DUPLICATE INTO ANOTHER PROJECT
+                </span>
+                <div className="flex gap-2">
+                  <select
+                    value={mergeTargetId}
+                    onChange={(e) => setMergeTargetId(e.target.value)}
+                    className="flex-1 bg-white/5 border border-white/10 rounded-full px-3.5 py-2 text-xs text-[#CFC7C0] outline-none"
+                  >
+                    <option value="" className="bg-[#141414]">Select target project...</option>
+                    {allProjects
+                      .filter((p) => p.id !== project.id)
+                      .map((p) => (
+                        <option key={p.id} value={p.id} className="bg-[#141414]">
+                          {p.name}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!mergeTargetId}
+                    onClick={async () => {
+                      if (!mergeTargetId) return;
+                      await onMergeProject(project.id, mergeTargetId);
+                      setMergeTargetId('');
+                    }}
+                    className="pressable px-4 py-2 rounded-full bg-white/10 hover:bg-white/15 disabled:opacity-40 text-xs font-semibold text-white"
+                  >
+                    Merge
+                  </button>
+                </div>
+              </div>
+            )}
           </motion.aside>
         </>
       )}

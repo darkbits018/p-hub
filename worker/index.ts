@@ -47,6 +47,8 @@ interface ProjectRow {
   status: string;
   summary: string;
   repo_or_path: string;
+  git_remote: string;
+  normalized_path: string;
   conversation_id: string;
   created_at: string;
   updated_at: string;
@@ -545,6 +547,20 @@ app.use('/mcp', async (c, next) => {
   return next();
 });
 
+function normalizePath(raw?: string): string {
+  if (!raw) return '';
+  return raw.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function normalizeGitRemote(raw?: string): string {
+  if (!raw) return '';
+  let s = raw.trim().toLowerCase();
+  s = s.replace(/^https?:\/\//, '').replace(/^ssh:\/\//, '').replace(/^git@/, '');
+  s = s.replace(/^([^/:]+):/, '$1/');
+  s = s.replace(/\.git$/, '').replace(/\/+$/, '');
+  return s;
+}
+
 function toCamelProject(row: ProjectRow, tasks: TaskRow[]) {
   const pTasks = tasks.filter((t) => t.project_id === row.id);
   const doneCount = pTasks.filter((t) => t.status === 'done').length;
@@ -557,6 +573,7 @@ function toCamelProject(row: ProjectRow, tasks: TaskRow[]) {
     status: row.status,
     summary: row.summary,
     repoOrPath: row.repo_or_path,
+    gitRemote: row.git_remote || '',
     conversationId: row.conversation_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -628,10 +645,13 @@ app.post('/api/projects', async (c) => {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '');
+  const repoOrPath = (body.repoOrPath || '').trim();
+  const gitRemote = normalizeGitRemote(body.gitRemote);
+  const normalizedPath = normalizePath(repoOrPath);
 
   await c.env.DB.prepare(
-    `INSERT INTO projects (id, user_id, name, slug, pillar, status, summary, repo_or_path, conversation_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO projects (id, user_id, name, slug, pillar, status, summary, repo_or_path, git_remote, normalized_path, conversation_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       id,
@@ -641,7 +661,9 @@ app.post('/api/projects', async (c) => {
       body.pillar || 'engineering',
       body.status || 'active',
       (body.summary || '').trim(),
-      (body.repoOrPath || '').trim(),
+      repoOrPath,
+      gitRemote,
+      normalizedPath,
       (body.conversationId || '').trim(),
       now,
       now
@@ -693,6 +715,64 @@ app.delete('/api/projects/:id', async (c) => {
   await c.env.DB.prepare('DELETE FROM logs WHERE project_id = ? AND user_id = ?').bind(id, user.id).run();
   await c.env.DB.prepare('DELETE FROM tasks WHERE project_id = ? AND user_id = ?').bind(id, user.id).run();
   await c.env.DB.prepare('DELETE FROM projects WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+  return c.json(await buildHubResponse(c.env.DB, user.id));
+});
+
+app.post('/api/projects/:id/merge', async (c) => {
+  const user = c.get('user');
+  const sourceId = c.req.param('id');
+  const body = (await c.req.json().catch(() => ({}))) as { targetProjectId?: string };
+  const targetId = (body.targetProjectId || '').trim();
+
+  if (!targetId || targetId === sourceId) {
+    return c.json({ error: 'Valid targetProjectId is required.' }, 400);
+  }
+
+  const [source, target] = await Promise.all([
+    c.env.DB.prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?').bind(sourceId, user.id).first<ProjectRow>(),
+    c.env.DB.prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?').bind(targetId, user.id).first<ProjectRow>(),
+  ]);
+
+  if (!source || !target) {
+    return c.json({ error: 'Source or target project not found.' }, 404);
+  }
+
+  const now = nowIso();
+  await Promise.all([
+    c.env.DB.prepare('UPDATE tasks SET project_id = ? WHERE project_id = ? AND user_id = ?')
+      .bind(targetId, sourceId, user.id)
+      .run(),
+    c.env.DB.prepare('UPDATE logs SET project_id = ? WHERE project_id = ? AND user_id = ?')
+      .bind(targetId, sourceId, user.id)
+      .run(),
+    c.env.DB.prepare(
+      `UPDATE projects SET
+         repo_or_path = COALESCE(NULLIF(repo_or_path, ''), ?),
+         git_remote = COALESCE(NULLIF(git_remote, ''), ?),
+         normalized_path = COALESCE(NULLIF(normalized_path, ''), ?),
+         conversation_id = COALESCE(NULLIF(conversation_id, ''), ?),
+         updated_at = ?
+       WHERE id = ? AND user_id = ?`
+    )
+      .bind(
+        source.repo_or_path,
+        source.git_remote,
+        source.normalized_path,
+        source.conversation_id,
+        now,
+        targetId,
+        user.id
+      )
+      .run(),
+    c.env.DB.prepare(
+      `INSERT INTO logs (id, user_id, project_id, source, type, message, created_at)
+       VALUES (?, ?, ?, 'web', 'update', ?, ?)`
+    )
+      .bind(newId('log'), user.id, targetId, `Merged "${source.name}" into this project.`, now)
+      .run(),
+    c.env.DB.prepare('DELETE FROM projects WHERE id = ? AND user_id = ?').bind(sourceId, user.id).run(),
+  ]);
+
   return c.json(await buildHubResponse(c.env.DB, user.id));
 });
 
@@ -852,6 +932,7 @@ const MCP_TOOLS_DEF = [
         status: { type: 'string', enum: ['active', 'paused', 'handed_off', 'completed'] },
         summary: { type: 'string' },
         repoOrPath: { type: 'string' },
+        gitRemote: { type: 'string', description: 'Git remote URL (e.g. https://github.com/user/repo) for cross-agent deduplication' },
         conversationId: { type: 'string' },
       },
       required: ['name'],
@@ -968,36 +1049,61 @@ async function runMcpTool(db: D1Database, userId: string, name: string, args: Re
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/(^-|-$)/g, '');
+    const repoOrPath = String(args.repoOrPath || '').trim();
+    const normPath = normalizePath(repoOrPath);
+    const normRemote = normalizeGitRemote(String(args.gitRemote || ''));
     const now = nowIso();
-    const existing = args.id
-      ? await findProject(db, userId, String(args.id))
-      : await findProject(db, userId, resolvedSlug);
+
+    let existing: ProjectRow | null = null;
+    if (args.id) {
+      existing = await findProject(db, userId, String(args.id));
+    }
+    if (!existing && normRemote) {
+      existing = await db
+        .prepare('SELECT * FROM projects WHERE user_id = ? AND git_remote = ?')
+        .bind(userId, normRemote)
+        .first<ProjectRow>();
+    }
+    if (!existing && normPath) {
+      existing = await db
+        .prepare('SELECT * FROM projects WHERE user_id = ? AND normalized_path = ?')
+        .bind(userId, normPath)
+        .first<ProjectRow>();
+    }
+    if (!existing) {
+      existing = await findProject(db, userId, resolvedSlug);
+    }
 
     if (existing) {
+      const nextRepo = repoOrPath || existing.repo_or_path;
+      const nextNormPath = normPath || existing.normalized_path;
+      const nextRemote = normRemote || existing.git_remote;
       await db
         .prepare(
-          `UPDATE projects SET name = ?, pillar = ?, status = ?, summary = ?, repo_or_path = ?, conversation_id = ?, updated_at = ? WHERE id = ? AND user_id = ?`
+          `UPDATE projects SET name = ?, pillar = ?, status = ?, summary = ?, repo_or_path = ?, git_remote = ?, normalized_path = ?, conversation_id = ?, updated_at = ? WHERE id = ? AND user_id = ?`
         )
         .bind(
           pName,
           String(args.pillar || existing.pillar),
           String(args.status || existing.status),
           String(args.summary || existing.summary),
-          String(args.repoOrPath ?? existing.repo_or_path),
+          nextRepo,
+          nextRemote,
+          nextNormPath,
           String(args.conversationId ?? existing.conversation_id),
           now,
           existing.id,
           userId
         )
         .run();
-      return { updated: true, id: existing.id, slug: existing.slug };
+      return { updated: true, matchedBy: 'canonical', id: existing.id, slug: existing.slug };
     }
 
     const id = String(args.id || newId('proj'));
     await db
       .prepare(
-        `INSERT INTO projects (id, user_id, name, slug, pillar, status, summary, repo_or_path, conversation_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO projects (id, user_id, name, slug, pillar, status, summary, repo_or_path, git_remote, normalized_path, conversation_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         id,
@@ -1007,7 +1113,9 @@ async function runMcpTool(db: D1Database, userId: string, name: string, args: Re
         String(args.pillar || 'engineering'),
         String(args.status || 'active'),
         String(args.summary || ''),
-        String(args.repoOrPath || ''),
+        repoOrPath,
+        normRemote,
+        normPath,
         String(args.conversationId || ''),
         now,
         now
