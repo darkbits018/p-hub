@@ -1,0 +1,292 @@
+{
+  "projects": [
+    {
+      "id": "proj_maint_os",
+      "name": "Maintenance OS",
+      "slug": "maintenance-os",
+      "pillar": "engineering",
+      "status": "active",
+      "summary": "Personal productivity, habits, resolutions, savings, meals, and AI assistant across web/desktop, FastAPI backend, and Android (Nova Glance widgets).",
+      "repoOrPath": "W:\\learning-account\\maintainance-os",
+      "conversationId": "986de518-8fff-40d1-8a39-116783470a43",
+      "createdAt": "2026-12-28T20:08:12Z",
+      "updatedAt": "2026-12-29T12:17:47Z"
+    },
+    {
+      "id": "proj_grimms_res",
+      "name": "Grimm's Resolution Blog",
+      "slug": "grimms-resolution",
+      "pillar": "content",
+      "status": "completed",
+      "summary": "Personal tech blog on Cloudflare Pages with private visual CMS and GitHub Actions auto-cross-posting to Dev.to and Hashnode.",
+      "repoOrPath": "w:\\tech-blog",
+      "conversationId": "5fd9ca25-5de8-42d6-a826-543308e77899",
+      "createdAt": "2026-12-14T05:54:32Z",
+      "updatedAt": "2026-12-30T11:02:09Z"
+    },
+    {
+      "id": "proj_live2d_studio",
+      "name": "Haori Lite & Live2D Studio",
+      "slug": "langcore-live2d-studio",
+      "pillar": "creative",
+      "status": "active",
+      "summary": "Layer-split Live2D model with removable haori using Nano Banana 3 and lightweight haori-lite OBS streaming server.",
+      "repoOrPath": "W:\\learning-account\\langcore-live2d-studio",
+      "conversationId": "00c910e0-4189-4221-9ec4-a59747e0cf96",
+      "createdAt": "2026-12-27T15:20:27Z",
+      "updatedAt": "2026-12-28T12:07:54Z"
+    },
+    {
+      "id": "proj_vtuber_face",
+      "name": "Personal VTuber Model",
+      "slug": "vtuber-model",
+      "pillar": "creative",
+      "status": "paused",
+      "summary": "Anime-style symmetrical A-pose Live2D VTuber model based on face reference with 4 cyberpunk/gamer outfit prompts.",
+      "repoOrPath": "W:\\learning-account\\assets",
+      "conversationId": "181143d3-7aec-4e5b-b691-37bb79ada2cb",
+      "createdAt": "2026-12-15T10:22:41Z",
+      "updatedAt": "2026-12-27T14:53:34Z"
+    },
+    {
+      "id": "proj_aiml_shorts",
+      "name": "AI/ML Shorts & Roadmap 2k27",
+      "slug": "aiml-shorts-2k27",
+      "pillar": "content",
+      "status": "active",
+      "summary": "2027 AI/ML Engineer roadmap + automated faceless YouTube Shorts pipeline with HyperFrames, PNGTuber chibi, and Chatterbox voice cloning.",
+      "repoOrPath": "W:\\learning-account\\aiml-content",
+      "conversationId": "25d7b8f2-d637-4c46-a1e6-c9b09aefa423",
+      "createdAt": "2026-12-13T20:03:41Z",
+      "updatedAt": "2026-12-24T11:33:19Z"
+    },
+    {
+      "id": "proj_grimms_term",
+      "name": "Grimm's Terminal Branding",
+      "slug": "grimms-terminal",
+      "pillar": "content",
+      "status": "completed",
+      "summary": "Channel identity (@GrimmsTerminal), circular logo, chibi PNGTuber rig, YouTube banner, and YouTube/Instagram customization settings.",
+      "repoOrPath": "W:\\learning-account\\mascot\\grimms-terminal",
+      "conversationId": "d31618b6-54b0-4a60-aafd-896ef6841730",
+      "createdAt": "2026-12-13T19:15:34Z",
+      "updatedAt": "2026-12-14T16:35:16Z"
+    },
+    {
+      "id": "proj_virtualperson",
+      "name": "VirtualPerson Companion",
+      "slug": "virtualperson",
+      "pillar": "engineering",
+      "status": "handed_off",
+      "summary": "Personalized AI companion onboarding (gender, Japanese animal personality types, memory/evolution) wired into FastAPI + Expo frontend.",
+      "repoOrPath": "W:\\virtualperson",
+      "conversationId": "1825fdea-c7fd-4b08-b49d-4ca5c4d39917",
+      "createdAt": "2026-12-25T07:26:45Z",
+      "updatedAt": "2026-12-25T09:56:11Z"
+    },
+    {
+      "id": "proj_devlog_hw",
+      "name": "Hardware & AI DevLogs",
+      "slug": "hardware-devlogs",
+      "pillar": "hardware",
+      "status": "active",
+      "summary": "Dev-log series covering JVC GC-A33 photo extractor (camread) and upcoming ESP32 round-screen custom bike dashboard (bike-face).",
+      "repoOrPath": "W:\\learning-account\\devlog-content-plan-2k27.md",
+      "conversationId": "3d16ca9a-03d2-4fe2-9bbe-02668a6ba465",
+      "createdAt": "2026-12-14T05:50:38Z",
+      "updatedAt": "2026-12-14T05:52:30Z"
+    },
+    {
+      "id": "proj_jp_n5",
+      "name": "Japanese JLPT N5 Plan",
+      "slug": "japanese-n5",
+      "pillar": "learning",
+      "status": "active",
+      "summary": "Daily 1-short practice-log video + study loop targeting July/Dec 2027 JLPT N5 exam without pretending to teach.",
+      "repoOrPath": "W:\\learning-account\\japanese-n5-plan-2k27.md",
+      "conversationId": "2a567959-77c6-4610-ba24-8fc9a374fcc9",
+      "createdAt": "2026-12-14T05:22:22Z",
+      "updatedAt": "2026-12-14T05:42:59Z"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "task_01",
+      "projectId": "proj_maint_os",
+      "title": "Rebuild 4 Nova Launcher Glance widgets with radial ring bitmaps",
+      "status": "done",
+      "priority": "high",
+      "createdAt": "2026-12-29T10:00:00Z",
+      "completedAt": "2026-12-29T12:17:47Z"
+    },
+    {
+      "id": "task_02",
+      "projectId": "proj_maint_os",
+      "title": "Verify Android Glance widgets on physical device",
+      "status": "in_progress",
+      "priority": "high",
+      "createdAt": "2026-12-29T12:18:00Z"
+    },
+    {
+      "id": "task_03",
+      "projectId": "proj_grimms_res",
+      "title": "Set up GitHub Actions auto-cross-post to Dev.to and Hashnode",
+      "status": "done",
+      "priority": "high",
+      "createdAt": "2026-12-30T10:00:00Z",
+      "completedAt": "2026-12-30T11:02:09Z"
+    },
+    {
+      "id": "task_04",
+      "projectId": "proj_grimms_res",
+      "title": "Publish first weekly technical article via Pages CMS",
+      "status": "todo",
+      "priority": "medium",
+      "createdAt": "2026-12-30T11:02:30Z"
+    },
+    {
+      "id": "task_05",
+      "projectId": "proj_aiml_shorts",
+      "title": "Render Days 07-13 AI/ML Shorts with Chatterbox voiceover",
+      "status": "done",
+      "priority": "high",
+      "createdAt": "2026-12-24T09:00:00Z",
+      "completedAt": "2026-12-24T11:33:19Z"
+    },
+    {
+      "id": "task_06",
+      "projectId": "proj_aiml_shorts",
+      "title": "Upload and schedule Days 07-13 on YouTube Shorts",
+      "status": "todo",
+      "priority": "high",
+      "createdAt": "2026-12-24T11:35:00Z"
+    },
+    {
+      "id": "task_07",
+      "projectId": "proj_live2d_studio",
+      "title": "Fix EADDRINUSE port 5180 conflict in haori-lite server",
+      "status": "done",
+      "priority": "medium",
+      "createdAt": "2026-12-28T11:30:00Z",
+      "completedAt": "2026-12-28T12:07:54Z"
+    },
+    {
+      "id": "task_08",
+      "projectId": "proj_live2d_studio",
+      "title": "Test haori-lite browser source in OBS with game capture",
+      "status": "todo",
+      "priority": "medium",
+      "createdAt": "2026-12-28T12:10:00Z"
+    },
+    {
+      "id": "task_09",
+      "projectId": "proj_vtuber_face",
+      "title": "Generate 4 cyberpunk outfit variants in Gemini using prompts",
+      "status": "todo",
+      "priority": "low",
+      "createdAt": "2026-12-27T14:53:34Z"
+    },
+    {
+      "id": "task_10",
+      "projectId": "proj_jp_n5",
+      "title": "Save Japanese N5 practice-log plan to markdown and film Day 1",
+      "status": "todo",
+      "priority": "medium",
+      "createdAt": "2026-12-14T05:42:59Z"
+    },
+    {
+      "id": "task_11",
+      "projectId": "proj_devlog_hw",
+      "title": "Record JVC GC-A33 camread extraction devlog pilot",
+      "status": "todo",
+      "priority": "medium",
+      "createdAt": "2026-12-14T05:52:30Z"
+    },
+    {
+      "id": "task_12",
+      "projectId": "proj_virtualperson",
+      "title": "Continue feature work in W:\\virtualperson workspace",
+      "status": "in_progress",
+      "priority": "medium",
+      "createdAt": "2026-12-25T09:56:11Z"
+    }
+  ],
+  "logs": [
+    {
+      "id": "log_01",
+      "projectId": "proj_grimms_res",
+      "taskId": "task_03",
+      "source": "antigravity",
+      "type": "shipped",
+      "message": "Pushed crosspost.yml (commit 9004c04) for automatic Dev.to & Hashnode cross-posting after Cloudflare Pages deploys.",
+      "createdAt": "2026-12-30T11:02:09Z"
+    },
+    {
+      "id": "log_02",
+      "projectId": "proj_maint_os",
+      "taskId": "task_01",
+      "source": "antigravity",
+      "type": "shipped",
+      "message": "Rebuilt all 4 Nova Launcher Glance widgets with anti-aliased radial rings; testDebugUnitTest + assembleDebug passed and merged to develop.",
+      "createdAt": "2026-12-29T12:17:47Z"
+    },
+    {
+      "id": "log_03",
+      "projectId": "proj_live2d_studio",
+      "taskId": "task_07",
+      "source": "antigravity",
+      "type": "update",
+      "message": "Stopped stale background daemon on port 5180 and added clean EADDRINUSE error handling in haori-lite/server.mjs.",
+      "createdAt": "2026-12-28T12:07:54Z"
+    },
+    {
+      "id": "log_04",
+      "projectId": "proj_vtuber_face",
+      "source": "antigravity",
+      "type": "decision",
+      "message": "Prepared symmetrical A-pose base image and 4 Gemini prompts (starting with Cyber Techwear / Neo-Ninja).",
+      "createdAt": "2026-12-27T14:53:34Z"
+    },
+    {
+      "id": "log_05",
+      "projectId": "proj_virtualperson",
+      "source": "antigravity",
+      "type": "update",
+      "message": "Completed onboarding flow in FastAPI + Expo and generated handoff context for W:\\virtualperson.",
+      "createdAt": "2026-12-25T09:56:11Z"
+    },
+    {
+      "id": "log_06",
+      "projectId": "proj_aiml_shorts",
+      "taskId": "task_05",
+      "source": "antigravity",
+      "type": "shipped",
+      "message": "Rendered Days 07-13 (1080x1920) with Chatterbox cloned voiceover (-14 LUFS), 500x500 PNGTuber chibi, Style 3 captions, and thumbnails.",
+      "createdAt": "2026-12-24T11:33:19Z"
+    },
+    {
+      "id": "log_07",
+      "projectId": "proj_grimms_term",
+      "source": "antigravity",
+      "type": "shipped",
+      "message": "Delivered Grimm's Terminal logo, chibi PNGTuber rig, YouTube banner, and YouTube/Instagram settings.",
+      "createdAt": "2026-12-14T16:35:16Z"
+    },
+    {
+      "id": "log_08",
+      "projectId": "proj_devlog_hw",
+      "source": "antigravity",
+      "type": "update",
+      "message": "Mapped JVC GC-A33 camread and ESP32 bike-face into devlog-content-plan-2k27.md.",
+      "createdAt": "2026-12-14T05:52:30Z"
+    },
+    {
+      "id": "log_09",
+      "projectId": "proj_jp_n5",
+      "source": "antigravity",
+      "type": "decision",
+      "message": "Switched video format to 15-45s practice logs (documenting study, not teaching).",
+      "createdAt": "2026-12-14T05:42:59Z"
+    }
+  ]
+}

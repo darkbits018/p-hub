@@ -1,0 +1,140 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #070605;
+  --bg-card: #141414;
+  --bg-card-elevated: #171717;
+  --border-hairline: rgba(255, 255, 255, 0.12);
+  --text-primary: #ffffff;
+  --text-body: #cfc7c0;
+  --text-muted: #a39a92;
+
+  --accent-engineering: #10b981;
+  --accent-content: #f59e0b;
+  --accent-creative: #8b5cf6;
+  --accent-learning: #fb7185;
+  --accent-hardware: #ff4d00;
+}
+
+@layer base {
+  body {
+    font-family: 'Schibsted Grotesk', system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    overflow-x: hidden;
+  }
+}
+
+.font-display {
+  font-family: 'Big Shoulders Display', sans-serif;
+  letter-spacing: -0.02em;
+  line-height: 0.88;
+  text-transform: uppercase;
+}
+
+.font-mono-tech {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+/* Bento card surface with subtle top-lit glass highlight */
+.bento-card {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.02) 100%),
+    var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: 30px;
+}
+
+.bento-inner {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 18px;
+}
+
+/* Apple-style instant press feedback */
+.pressable {
+  transition: transform 100ms cubic-bezier(0.2, 0.9, 0.2, 1), background-color 150ms ease;
+}
+.pressable:active {
+  transform: scale(0.97);
+}
+
+/* Rotating conic-gradient border beam for featured/active focus card */
+@property --beam-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+.border-beam {
+  position: relative;
+}
+.border-beam::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--beam-angle),
+    transparent 0deg,
+    transparent 260deg,
+    rgba(255, 77, 0, 0.65) 310deg,
+    rgba(16, 185, 129, 0.5) 345deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  animation: beam-spin 7s linear infinite;
+}
+
+@keyframes beam-spin {
+  to {
+    --beam-angle: 360deg;
+  }
+}
+
+/* Breathing hero ambient glow */
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.42;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.68;
+    transform: scale(1.04);
+  }
+}
+
+.hero-glow {
+  animation: breathe 6s ease-in-out infinite;
+}
+
+/* Primary CTA diagonal sheen */
+.cta-sheen {
+  position: relative;
+  overflow: hidden;
+}
+.cta-sheen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 35%, rgba(255, 255, 255, 0.22) 50%, transparent 65%);
+  transform: translateX(-100%);
+  transition: transform 500ms ease;
+}
+.cta-sheen:hover::after {
+  transform: translateX(100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .border-beam::before,
+  .hero-glow {
+    animation: none;
+  }
+  .pressable:active {
+    transform: none;
+  }
+}

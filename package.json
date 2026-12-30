@@ -1,0 +1,37 @@
+{
+  "name": "learning-account-project-hub",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently \"node server/index.mjs\" \"vite --config web/vite.config.ts\"",
+    "server": "node server/index.mjs",
+    "mcp": "node mcp/server.mjs",
+    "build": "vite build --config web/vite.config.ts",
+    "start": "node server/index.mjs"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.0.0-alpha.8",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "lucide-react": "^0.511.0",
+    "motion": "^12.12.1",
+    "sonner": "^2.0.3",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@vitejs/plugin-react": "^4.4.1",
+    "concurrently": "^9.1.2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2"
+  }
+}
