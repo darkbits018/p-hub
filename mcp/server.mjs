@@ -3,6 +3,9 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { readHub, writeHub, newId, nowIso, computeProjectStats } from '../shared/store.mjs';
 
+const REMOTE_URL = process.env.HUB_API_URL ? process.env.HUB_API_URL.replace(/\/+$/, '') : '';
+const REMOTE_TOKEN = process.env.HUB_API_TOKEN || '';
+
 const server = new McpServer({
   name: 'learning-account-hub',
   version: '1.0.0',
@@ -20,11 +23,33 @@ function textResult(payload) {
   };
 }
 
+async function callRemote(toolName, args) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (REMOTE_TOKEN) headers['Authorization'] = `Bearer ${REMOTE_TOKEN}`;
+  const res = await fetch(`${REMOTE_URL}/mcp`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: Date.now(),
+      method: 'tools/call',
+      params: { name: toolName, arguments: args },
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Remote MCP error ${res.status}: ${await res.text()}`);
+  }
+  const data = await res.json();
+  if (data.error) throw new Error(data.error.message || 'Remote MCP tool error');
+  return data.result;
+}
+
 server.tool(
   'get_dashboard_summary',
   'Get overall project hub telemetry: active/completed project counts, task completion %, and recent updates.',
   {},
   async () => {
+    if (REMOTE_URL) return callRemote('get_dashboard_summary', {});
     const hub = readHub();
     const totalTasks = hub.tasks.length;
     const doneTasks = hub.tasks.filter((t) => t.status === 'done').length;
@@ -54,39 +79,30 @@ server.tool(
     status: ProjectStatusEnum.optional(),
     pillar: PillarEnum.optional(),
   },
-  async ({ status, pillar }) => {
+  async (args) => {
+    if (REMOTE_URL) return callRemote('list_projects', args);
     const hub = readHub();
     let list = hub.projects;
-    if (status) list = list.filter((p) => p.status === status);
-    if (pillar) list = list.filter((p) => p.pillar === pillar);
-    return textResult(
-      list.map((p) => ({
-        ...p,
-        stats: computeProjectStats(hub, p.id),
-      }))
-    );
+    if (args.status) list = list.filter((p) => p.status === args.status);
+    if (args.pillar) list = list.filter((p) => p.pillar === args.pillar);
+    return textResult(list.map((p) => ({ ...p, stats: computeProjectStats(hub, p.id) })));
   }
 );
 
 server.tool(
   'get_project',
   'Get full details, tasks, and recent logs for a project by ID or slug.',
-  {
-    idOrSlug: z.string().min(1),
-  },
-  async ({ idOrSlug }) => {
+  { idOrSlug: z.string().min(1) },
+  async (args) => {
+    if (REMOTE_URL) return callRemote('get_project', args);
     const hub = readHub();
-    const project = hub.projects.find((p) => p.id === idOrSlug || p.slug === idOrSlug);
-    if (!project) {
-      return textResult({ error: `Project not found: ${idOrSlug}` });
-    }
-    const tasks = hub.tasks.filter((t) => t.projectId === project.id);
-    const logs = hub.logs.filter((l) => l.projectId === project.id);
+    const project = hub.projects.find((p) => p.id === args.idOrSlug || p.slug === args.idOrSlug);
+    if (!project) return textResult({ error: `Project not found: ${args.idOrSlug}` });
     return textResult({
       project,
       stats: computeProjectStats(hub, project.id),
-      tasks,
-      logs,
+      tasks: hub.tasks.filter((t) => t.projectId === project.id),
+      logs: hub.logs.filter((l) => l.projectId === project.id),
     });
   }
 );
@@ -104,28 +120,29 @@ server.tool(
     repoOrPath: z.string().optional(),
     conversationId: z.string().optional(),
   },
-  async ({ id, name, slug, pillar, status, summary, repoOrPath, conversationId }) => {
+  async (args) => {
+    if (REMOTE_URL) return callRemote('upsert_project', args);
     const hub = readHub();
     const resolvedSlug =
-      slug ||
-      name
+      args.slug ||
+      args.name
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/(^-|-$)/g, '');
     const now = nowIso();
     const existingIdx = hub.projects.findIndex(
-      (p) => (id && p.id === id) || p.slug === resolvedSlug
+      (p) => (args.id && p.id === args.id) || p.slug === resolvedSlug
     );
     if (existingIdx >= 0) {
       const updated = {
         ...hub.projects[existingIdx],
-        name,
+        name: args.name,
         slug: resolvedSlug,
-        pillar,
-        status,
-        summary: summary || hub.projects[existingIdx].summary,
-        repoOrPath: repoOrPath ?? hub.projects[existingIdx].repoOrPath,
-        conversationId: conversationId ?? hub.projects[existingIdx].conversationId,
+        pillar: args.pillar,
+        status: args.status,
+        summary: args.summary || hub.projects[existingIdx].summary,
+        repoOrPath: args.repoOrPath ?? hub.projects[existingIdx].repoOrPath,
+        conversationId: args.conversationId ?? hub.projects[existingIdx].conversationId,
         updatedAt: now,
       };
       hub.projects[existingIdx] = updated;
@@ -133,14 +150,14 @@ server.tool(
       return textResult({ updated: true, project: updated });
     }
     const created = {
-      id: id || newId('proj'),
-      name,
+      id: args.id || newId('proj'),
+      name: args.name,
       slug: resolvedSlug,
-      pillar,
-      status,
-      summary,
-      repoOrPath: repoOrPath || '',
-      conversationId: conversationId || '',
+      pillar: args.pillar,
+      status: args.status,
+      summary: args.summary,
+      repoOrPath: args.repoOrPath || '',
+      conversationId: args.conversationId || '',
       createdAt: now,
       updatedAt: now,
     };
@@ -159,23 +176,22 @@ server.tool(
     priority: PriorityEnum.default('medium'),
     status: TaskStatusEnum.default('todo'),
   },
-  async ({ projectIdOrSlug, title, priority, status }) => {
+  async (args) => {
+    if (REMOTE_URL) return callRemote('add_task', args);
     const hub = readHub();
     const project = hub.projects.find(
-      (p) => p.id === projectIdOrSlug || p.slug === projectIdOrSlug
+      (p) => p.id === args.projectIdOrSlug || p.slug === args.projectIdOrSlug
     );
-    if (!project) {
-      return textResult({ error: `Project not found: ${projectIdOrSlug}` });
-    }
+    if (!project) return textResult({ error: `Project not found: ${args.projectIdOrSlug}` });
     const now = nowIso();
     const task = {
       id: newId('task'),
       projectId: project.id,
-      title,
-      status,
-      priority,
+      title: args.title,
+      status: args.status,
+      priority: args.priority,
       createdAt: now,
-      ...(status === 'done' ? { completedAt: now } : {}),
+      ...(args.status === 'done' ? { completedAt: now } : {}),
     };
     hub.tasks.unshift(task);
     project.updatedAt = now;
@@ -193,19 +209,18 @@ server.tool(
     title: z.string().optional(),
     priority: PriorityEnum.optional(),
   },
-  async ({ taskId, status, title, priority }) => {
+  async (args) => {
+    if (REMOTE_URL) return callRemote('update_task', args);
     const hub = readHub();
-    const idx = hub.tasks.findIndex((t) => t.id === taskId);
-    if (idx < 0) {
-      return textResult({ error: `Task not found: ${taskId}` });
-    }
+    const idx = hub.tasks.findIndex((t) => t.id === args.taskId);
+    if (idx < 0) return textResult({ error: `Task not found: ${args.taskId}` });
     const now = nowIso();
     const prev = hub.tasks[idx];
-    const nextStatus = status ?? prev.status;
+    const nextStatus = args.status ?? prev.status;
     const updated = {
       ...prev,
-      title: title ?? prev.title,
-      priority: priority ?? prev.priority,
+      title: args.title ?? prev.title,
+      priority: args.priority ?? prev.priority,
       status: nextStatus,
       completedAt: nextStatus === 'done' ? prev.completedAt || now : undefined,
     };
@@ -227,22 +242,21 @@ server.tool(
     type: LogTypeEnum.default('update'),
     taskId: z.string().optional(),
   },
-  async ({ projectIdOrSlug, message, source, type, taskId }) => {
+  async (args) => {
+    if (REMOTE_URL) return callRemote('log_update', args);
     const hub = readHub();
     const project = hub.projects.find(
-      (p) => p.id === projectIdOrSlug || p.slug === projectIdOrSlug
+      (p) => p.id === args.projectIdOrSlug || p.slug === args.projectIdOrSlug
     );
-    if (!project) {
-      return textResult({ error: `Project not found: ${projectIdOrSlug}` });
-    }
+    if (!project) return textResult({ error: `Project not found: ${args.projectIdOrSlug}` });
     const now = nowIso();
     const log = {
       id: newId('log'),
       projectId: project.id,
-      ...(taskId ? { taskId } : {}),
-      source,
-      type,
-      message,
+      ...(args.taskId ? { taskId: args.taskId } : {}),
+      source: args.source,
+      type: args.type,
+      message: args.message,
       createdAt: now,
     };
     hub.logs.unshift(log);
@@ -259,18 +273,17 @@ server.tool(
     limit: z.number().int().min(1).max(100).default(20),
     projectIdOrSlug: z.string().optional(),
   },
-  async ({ limit, projectIdOrSlug }) => {
+  async (args) => {
+    if (REMOTE_URL) return callRemote('get_activity_feed', args);
     const hub = readHub();
     let logs = hub.logs;
-    if (projectIdOrSlug) {
+    if (args.projectIdOrSlug) {
       const project = hub.projects.find(
-        (p) => p.id === projectIdOrSlug || p.slug === projectIdOrSlug
+        (p) => p.id === args.projectIdOrSlug || p.slug === args.projectIdOrSlug
       );
-      if (project) {
-        logs = logs.filter((l) => l.projectId === project.id);
-      }
+      if (project) logs = logs.filter((l) => l.projectId === project.id);
     }
-    return textResult(logs.slice(0, limit));
+    return textResult(logs.slice(0, args.limit));
   }
 );
 

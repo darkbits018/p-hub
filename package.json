@@ -8,7 +8,10 @@
     "server": "node server/index.mjs",
     "mcp": "node mcp/server.mjs",
     "build": "vite build --config web/vite.config.ts",
-    "start": "node server/index.mjs"
+    "start": "node server/index.mjs",
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "npm run build && wrangler deploy",
+    "cf:migrate": "wrangler d1 migrations apply p-hub-db --remote"
   },
   "dependencies": {
     "@base-ui/react": "^1.0.0-alpha.8",
@@ -17,6 +20,7 @@
     "cmdk": "^1.1.1",
     "cors": "^2.8.5",
     "express": "^5.1.0",
+    "hono": "^5.0.7",
     "lucide-react": "^0.511.0",
     "motion": "^12.12.1",
     "sonner": "^2.0.3",
@@ -24,6 +28,8 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.7",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.4.1",
     "concurrently": "^9.1.2",
     "react": "^19.1.0",
@@ -31,7 +37,6 @@
     "tailwindcss": "^4.1.7",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
-    "@types/react": "^19.1.2",
-    "@types/react-dom": "^19.1.2"
+    "wrangler": "^4.172.1"
   }
 }
