@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Layers, Lock, User } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { KeyRound, Layers, Lock, Mail, User } from 'lucide-react';
 import { toast } from 'sonner';
 import type { AuthUser } from '../types';
 
@@ -8,30 +8,81 @@ interface AuthScreenProps {
 }
 
 export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
+  const [otp, setOtp] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [sendingOtp, setSendingOtp] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
+
+  const requestOtp = async () => {
+    setError('');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError('Enter a valid Gmail/email address first.');
+      return;
+    }
+    setSendingOtp(true);
+    try {
+      const purpose = mode === 'reset' ? 'reset' : 'register';
+      const res = await fetch('/api/auth/request-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), purpose }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string; message?: string };
+      if (!res.ok) {
+        setError(data.error || 'Failed to send OTP.');
+        return;
+      }
+      toast.success(data.message || `OTP sent to ${email.trim()}`);
+      setCooldown(30);
+    } catch {
+      setError('Network error while sending OTP.');
+    } finally {
+      setSendingOtp(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
     try {
-      const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
+      let endpoint = '/api/auth/login';
+      let payload: Record<string, string> = { username, password };
+
+      if (mode === 'register') {
+        endpoint = '/api/auth/register';
+        payload = { username, email, otp, password };
+      } else if (mode === 'reset') {
+        endpoint = '/api/auth/reset-password';
+        payload = { email, otp, newPassword: password };
+      }
+
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json()) as { user?: AuthUser; error?: string };
       if (!res.ok || !data.user) {
         setError(data.error || 'Authentication failed.');
         return;
       }
-      toast.success(mode === 'login' ? `Welcome back, @${data.user.username}` : `Account @${data.user.username} created`);
+      if (mode === 'login') toast.success(`Welcome back, @${data.user.username}`);
+      else if (mode === 'register') toast.success(`Account @${data.user.username} verified & created`);
+      else toast.success('Password reset & signed in');
+
       onAuthenticated(data.user);
     } catch {
       setError('Network error. Please try again.');
@@ -64,7 +115,13 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
         </div>
 
         <div className="flex items-center gap-1 bg-white/5 p-1 rounded-full border border-white/10">
-          {(['login', 'register'] as const).map((m) => (
+          {(
+            [
+              ['login', 'Sign In'],
+              ['register', 'Create Account'],
+              ['reset', 'Reset'],
+            ] as const
+          ).map(([m, label]) => (
             <button
               key={m}
               type="button"
@@ -76,33 +133,98 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                 mode === m ? 'bg-white text-black' : 'text-[#CFC7C0] hover:text-white'
               }`}
             >
-              {m === 'login' ? 'Sign In' : 'Create Account'}
+              {label}
             </button>
           ))}
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="space-y-1.5">
-            <label className="font-mono-tech text-[11px] uppercase text-[#A39A92]">
-              Username
-            </label>
-            <div className="relative">
-              <User className="w-4 h-4 text-[#A39A92] absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                required
-                autoFocus
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="e.g. abhay"
-                className="w-full bg-white/5 border border-white/15 rounded-2xl pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-[#A39A92] outline-none focus:border-white/35"
-              />
+          {mode !== 'reset' && (
+            <div className="space-y-1.5">
+              <label className="font-mono-tech text-[11px] uppercase text-[#A39A92]">
+                {mode === 'login' ? 'Username or Gmail' : 'Username'}
+              </label>
+              <div className="relative">
+                <User className="w-4 h-4 text-[#A39A92] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  required
+                  autoFocus
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder={mode === 'login' ? 'abhay or you@gmail.com' : 'e.g. abhay'}
+                  className="w-full bg-white/5 border border-white/15 rounded-2xl pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-[#A39A92] outline-none focus:border-white/35"
+                />
+              </div>
             </div>
-          </div>
+          )}
+
+          {mode !== 'login' && (
+            <>
+              <div className="space-y-1.5">
+                <label className="font-mono-tech text-[11px] uppercase text-[#A39A92]">
+                  Gmail / Email
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Mail className="w-4 h-4 text-[#A39A92] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      required
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@gmail.com"
+                      className="w-full bg-white/5 border border-white/15 rounded-2xl pl-10 pr-3 py-2.5 text-sm text-white placeholder:text-[#A39A92] outline-none focus:border-white/35"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={sendingOtp || cooldown > 0}
+                    onClick={requestOtp}
+                    className="pressable shrink-0 px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 font-mono-tech text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    {sendingOtp ? 'Sending...' : cooldown > 0 ? `${cooldown}s` : 'Send OTP'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="font-mono-tech text-[11px] uppercase text-[#A39A92]">
+                  6-Digit OTP Code
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-[#A39A92] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    required
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                    placeholder="123456"
+                    className="w-full bg-white/5 border border-white/15 rounded-2xl pl-10 pr-4 py-2.5 font-mono-tech text-sm tracking-widest text-white placeholder:text-[#A39A92] outline-none focus:border-white/35"
+                  />
+                </div>
+              </div>
+            </>
+          )}
 
           <div className="space-y-1.5">
-            <label className="font-mono-tech text-[11px] uppercase text-[#A39A92]">
-              Password
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="font-mono-tech text-[11px] uppercase text-[#A39A92]">
+                {mode === 'reset' ? 'New Password' : 'Password'}
+              </label>
+              {mode === 'login' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('reset');
+                    setError('');
+                  }}
+                  className="font-mono-tech text-[11px] text-[#10B981] hover:underline"
+                >
+                  Forgot password?
+                </button>
+              )}
+            </div>
             <div className="relative">
               <Lock className="w-4 h-4 text-[#A39A92] absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -128,13 +250,18 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             disabled={loading}
             className="pressable cta-sheen w-full py-3 rounded-full bg-[#10B981] text-black font-bold text-sm disabled:opacity-60"
           >
-            {loading ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}
+            {loading
+              ? 'Please wait...'
+              : mode === 'login'
+              ? 'Sign In'
+              : mode === 'register'
+              ? 'Verify & Create Account'
+              : 'Reset Password'}
           </button>
         </form>
 
         <p className="text-[11px] text-[#A39A92] leading-relaxed">
-          Each user gets an isolated project/task/log workspace and a personal MCP API token for
-          Antigravity, Claude Code, and Codex.
+          Each user gets an isolated workspace, Gmail OTP recovery, and a personal MCP API token.
         </p>
       </div>
     </div>

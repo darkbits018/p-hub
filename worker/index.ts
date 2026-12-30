@@ -6,19 +6,35 @@ interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
   SESSION_SECRET?: string;
+  RESEND_API_KEY?: string;
+  OTP_FROM_EMAIL?: string;
+  OTP_WEBHOOK_URL?: string;
 }
 
 interface UserRow {
   id: string;
   username: string;
+  email: string | null;
   password_hash: string;
   api_token: string;
+  created_at: string;
+}
+
+interface OtpRow {
+  id: string;
+  email: string;
+  purpose: string;
+  code_hash: string;
+  expires_at: string;
+  attempts: number;
+  used: number;
   created_at: string;
 }
 
 interface AuthUser {
   id: string;
   username: string;
+  email?: string | null;
   apiToken: string;
 }
 
@@ -178,7 +194,7 @@ async function resolveUserFromRequest(
     const row = await c.env.DB.prepare('SELECT * FROM users WHERE api_token = ?')
       .bind(bearer)
       .first<UserRow>();
-    if (row) return { id: row.id, username: row.username, apiToken: row.api_token };
+    if (row) return { id: row.id, username: row.username, email: row.email, apiToken: row.api_token };
   }
 
   if (cookieToken) {
@@ -187,7 +203,7 @@ async function resolveUserFromRequest(
       const row = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?')
         .bind(userId)
         .first<UserRow>();
-      if (row) return { id: row.id, username: row.username, apiToken: row.api_token };
+      if (row) return { id: row.id, username: row.username, email: row.email, apiToken: row.api_token };
     }
   }
   return null;
@@ -203,11 +219,149 @@ function setSessionCookie(c: Parameters<typeof setCookie>[0], token: string, isH
   });
 }
 
+async function hashOtp(email: string, code: string): Promise<string> {
+  const data = new TextEncoder().encode(`${email.toLowerCase()}:${code}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return toHex(digest);
+}
+
+function generateSixDigitOtp(): string {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(100000 + (arr[0] % 900000));
+}
+
+async function sendOtpEmail(env: Env, toEmail: string, code: string, purpose: 'register' | 'reset') {
+  const subject =
+    purpose === 'register'
+      ? `Your Grimm's Hub verification code: ${code}`
+      : `Your Grimm's Hub password reset code: ${code}`;
+  const text = `Your 6-digit verification code is: ${code}\n\nThis code expires in 10 minutes.`;
+
+  if (env.OTP_WEBHOOK_URL) {
+    const res = await fetch(env.OTP_WEBHOOK_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: toEmail, subject, text, code, purpose }),
+    });
+    if (!res.ok) {
+      throw new Error(`OTP webhook failed (${res.status})`);
+    }
+    return;
+  }
+
+  if (env.RESEND_API_KEY) {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: env.OTP_FROM_EMAIL || "Grimm's Hub <onboarding@resend.dev>",
+        to: [toEmail],
+        subject,
+        text,
+      }),
+    });
+    if (!res.ok) {
+      const msg = await res.text();
+      throw new Error(`Resend failed (${res.status}): ${msg}`);
+    }
+    return;
+  }
+
+  throw new Error('Email OTP not configured. Set OTP_WEBHOOK_URL (Gmail Apps Script) or RESEND_API_KEY secret.');
+}
+
+async function verifyAndConsumeOtp(
+  db: D1Database,
+  email: string,
+  purpose: 'register' | 'reset',
+  code: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const row = await db
+    .prepare(
+      `SELECT * FROM otp_codes WHERE email = ? AND purpose = ? AND used = 0 ORDER BY created_at DESC LIMIT 1`
+    )
+    .bind(email, purpose)
+    .first<OtpRow>();
+
+  if (!row) {
+    return { ok: false, error: 'No active OTP found. Please request a new code.' };
+  }
+  if (new Date(row.expires_at).getTime() < Date.now()) {
+    return { ok: false, error: 'OTP expired. Please request a new code.' };
+  }
+  if (row.attempts >= 5) {
+    return { ok: false, error: 'Too many failed attempts. Request a new OTP.' };
+  }
+
+  const expected = await hashOtp(email, code.trim());
+  if (!timingSafeEqual(expected, row.code_hash)) {
+    await db.prepare('UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ?').bind(row.id).run();
+    return { ok: false, error: 'Invalid OTP code.' };
+  }
+
+  await db.prepare('UPDATE otp_codes SET used = 1 WHERE id = ?').bind(row.id).run();
+  return { ok: true };
+}
+
 // --- Auth Routes ---
+app.post('/api/auth/request-otp', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { email?: string; purpose?: string };
+  const email = (body.email || '').trim().toLowerCase();
+  const purpose = body.purpose === 'reset' ? 'reset' : 'register';
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return c.json({ error: 'Please enter a valid email address.' }, 400);
+  }
+
+  const existingUser = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?')
+    .bind(email)
+    .first();
+
+  if (purpose === 'register' && existingUser) {
+    return c.json({ error: 'An account with this email already exists.' }, 409);
+  }
+  if (purpose === 'reset' && !existingUser) {
+    return c.json({ error: 'No account found with this email address.' }, 404);
+  }
+
+  const code = generateSixDigitOtp();
+  const codeHash = await hashOtp(email, code);
+  const now = nowIso();
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+  await c.env.DB.prepare(
+    `INSERT INTO otp_codes (id, email, purpose, code_hash, expires_at, attempts, used, created_at)
+     VALUES (?, ?, ?, ?, ?, 0, 0, ?)`
+  )
+    .bind(newId('otp'), email, purpose, codeHash, expiresAt, now)
+    .run();
+
+  try {
+    await sendOtpEmail(c.env, email, code, purpose);
+    return c.json({ ok: true, message: `OTP sent to ${email}` });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Failed to send OTP email.' },
+      503
+    );
+  }
+});
+
 app.post('/api/auth/register', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { username?: string; password?: string };
+  const body = (await c.req.json().catch(() => ({}))) as {
+    username?: string;
+    email?: string;
+    password?: string;
+    otp?: string;
+  };
   const username = (body.username || '').trim().toLowerCase();
+  const email = (body.email || '').trim().toLowerCase();
   const password = body.password || '';
+  const otp = (body.otp || '').trim();
 
   if (!/^[a-z0-9_-]{3,24}$/.test(username)) {
     return c.json(
@@ -215,15 +369,26 @@ app.post('/api/auth/register', async (c) => {
       400
     );
   }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return c.json({ error: 'Please enter a valid Gmail/email address.' }, 400);
+  }
   if (password.length < 6) {
     return c.json({ error: 'Password must be at least 6 characters.' }, 400);
   }
+  if (!/^\d{6}$/.test(otp)) {
+    return c.json({ error: 'Please enter the 6-digit OTP sent to your email.' }, 400);
+  }
 
-  const existing = await c.env.DB.prepare('SELECT id FROM users WHERE username = ?')
-    .bind(username)
+  const existing = await c.env.DB.prepare('SELECT id FROM users WHERE username = ? OR email = ?')
+    .bind(username, email)
     .first();
   if (existing) {
-    return c.json({ error: 'Username is already taken.' }, 409);
+    return c.json({ error: 'Username or email is already registered.' }, 409);
+  }
+
+  const otpCheck = await verifyAndConsumeOtp(c.env.DB, email, 'register', otp);
+  if (!otpCheck.ok) {
+    return c.json({ error: otpCheck.error }, 400);
   }
 
   const countRow = await c.env.DB.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
@@ -235,9 +400,9 @@ app.post('/api/auth/register', async (c) => {
   const now = nowIso();
 
   await c.env.DB.prepare(
-    `INSERT INTO users (id, username, password_hash, api_token, created_at) VALUES (?, ?, ?, ?, ?)`
+    `INSERT INTO users (id, username, email, password_hash, api_token, created_at) VALUES (?, ?, ?, ?, ?, ?)`
   )
-    .bind(userId, username, passwordHash, apiToken, now)
+    .bind(userId, username, email, passwordHash, apiToken, now)
     .run();
 
   // Claim pre-seeded projects/tasks/logs for the very first user
@@ -253,26 +418,74 @@ app.post('/api/auth/register', async (c) => {
   const isHttps = new URL(c.req.url).protocol === 'https:';
   setSessionCookie(c, token, isHttps);
 
-  return c.json({ user: { id: userId, username, apiToken } }, 201);
+  return c.json({ user: { id: userId, username, email, apiToken } }, 201);
 });
 
 app.post('/api/auth/login', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { username?: string; password?: string };
-  const username = (body.username || '').trim().toLowerCase();
+  const identifier = (body.username || '').trim().toLowerCase();
   const password = body.password || '';
 
-  const row = await c.env.DB.prepare('SELECT * FROM users WHERE username = ?')
-    .bind(username)
+  const row = await c.env.DB.prepare('SELECT * FROM users WHERE username = ? OR email = ?')
+    .bind(identifier, identifier)
     .first<UserRow>();
   if (!row || !(await verifyPassword(password, row.password_hash))) {
-    return c.json({ error: 'Invalid username or password.' }, 401);
+    return c.json({ error: 'Invalid username/email or password.' }, 401);
   }
 
   const token = await signSession(row.id, getSecret(c.env));
   const isHttps = new URL(c.req.url).protocol === 'https:';
   setSessionCookie(c, token, isHttps);
 
-  return c.json({ user: { id: row.id, username: row.username, apiToken: row.api_token } });
+  return c.json({
+    user: { id: row.id, username: row.username, email: row.email, apiToken: row.api_token },
+  });
+});
+
+app.post('/api/auth/reset-password', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    email?: string;
+    otp?: string;
+    newPassword?: string;
+  };
+  const email = (body.email || '').trim().toLowerCase();
+  const otp = (body.otp || '').trim();
+  const newPassword = body.newPassword || '';
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return c.json({ error: 'Please enter a valid email address.' }, 400);
+  }
+  if (!/^\d{6}$/.test(otp)) {
+    return c.json({ error: 'Please enter the 6-digit OTP.' }, 400);
+  }
+  if (newPassword.length < 6) {
+    return c.json({ error: 'New password must be at least 6 characters.' }, 400);
+  }
+
+  const row = await c.env.DB.prepare('SELECT * FROM users WHERE email = ?')
+    .bind(email)
+    .first<UserRow>();
+  if (!row) {
+    return c.json({ error: 'No account found with this email.' }, 404);
+  }
+
+  const otpCheck = await verifyAndConsumeOtp(c.env.DB, email, 'reset', otp);
+  if (!otpCheck.ok) {
+    return c.json({ error: otpCheck.error }, 400);
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+  await c.env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+    .bind(passwordHash, row.id)
+    .run();
+
+  const token = await signSession(row.id, getSecret(c.env));
+  const isHttps = new URL(c.req.url).protocol === 'https:';
+  setSessionCookie(c, token, isHttps);
+
+  return c.json({
+    user: { id: row.id, username: row.username, email: row.email, apiToken: row.api_token },
+  });
 });
 
 app.post('/api/auth/logout', (c) => {

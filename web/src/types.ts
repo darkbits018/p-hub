@@ -54,6 +54,7 @@ export interface HubData {
 export interface AuthUser {
   id: string;
   username: string;
+  email?: string | null;
   apiToken: string;
 }
 
