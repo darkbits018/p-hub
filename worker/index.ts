@@ -50,6 +50,8 @@ interface ProjectRow {
   git_remote: string;
   normalized_path: string;
   conversation_id: string;
+  notes: string;
+  is_public: number;
   created_at: string;
   updated_at: string;
 }
@@ -61,6 +63,7 @@ interface TaskRow {
   title: string;
   status: string;
   priority: string;
+  due_date: string | null;
   created_at: string;
   completed_at: string | null;
 }
@@ -534,6 +537,12 @@ app.use('/api/logs*', async (c, next) => {
   c.set('user', user);
   return next();
 });
+app.use('/api/review*', async (c, next) => {
+  const user = await resolveUserFromRequest(c, getCookie(c, SESSION_COOKIE));
+  if (!user) return c.json({ error: 'Unauthorized' }, 401);
+  c.set('user', user);
+  return next();
+});
 app.use('/api/mcp-configs', async (c, next) => {
   const user = await resolveUserFromRequest(c, getCookie(c, SESSION_COOKIE));
   if (!user) return c.json({ error: 'Unauthorized' }, 401);
@@ -575,6 +584,8 @@ function toCamelProject(row: ProjectRow, tasks: TaskRow[]) {
     repoOrPath: row.repo_or_path,
     gitRemote: row.git_remote || '',
     conversationId: row.conversation_id,
+    notes: row.notes || '',
+    isPublic: Boolean(row.is_public),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     stats: {
@@ -592,6 +603,7 @@ function toCamelTask(row: TaskRow) {
     title: row.title,
     status: row.status,
     priority: row.priority,
+    ...(row.due_date ? { dueDate: row.due_date } : {}),
     createdAt: row.created_at,
     ...(row.completed_at ? { completedAt: row.completed_at } : {}),
   };
@@ -688,18 +700,26 @@ app.patch('/api/projects/:id', async (c) => {
     .first<ProjectRow>();
   if (!existing) return c.json({ error: 'Project not found' }, 404);
 
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, string>;
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const now = nowIso();
+  const nextRepo = body.repoOrPath !== undefined ? String(body.repoOrPath) : existing.repo_or_path;
+  const nextRemote = body.gitRemote !== undefined ? normalizeGitRemote(String(body.gitRemote)) : existing.git_remote;
+  const nextNormPath = normalizePath(nextRepo);
+  const nextIsPublic = body.isPublic !== undefined ? (body.isPublic ? 1 : 0) : existing.is_public;
 
   await c.env.DB.prepare(
-    `UPDATE projects SET name = ?, pillar = ?, status = ?, summary = ?, repo_or_path = ?, updated_at = ? WHERE id = ? AND user_id = ?`
+    `UPDATE projects SET name = ?, pillar = ?, status = ?, summary = ?, repo_or_path = ?, git_remote = ?, normalized_path = ?, notes = ?, is_public = ?, updated_at = ? WHERE id = ? AND user_id = ?`
   )
     .bind(
-      body.name ?? existing.name,
-      body.pillar ?? existing.pillar,
-      body.status ?? existing.status,
-      body.summary ?? existing.summary,
-      body.repoOrPath ?? existing.repo_or_path,
+      body.name !== undefined ? String(body.name) : existing.name,
+      body.pillar !== undefined ? String(body.pillar) : existing.pillar,
+      body.status !== undefined ? String(body.status) : existing.status,
+      body.summary !== undefined ? String(body.summary) : existing.summary,
+      nextRepo,
+      nextRemote,
+      nextNormPath,
+      body.notes !== undefined ? String(body.notes) : existing.notes,
+      nextIsPublic,
       now,
       id,
       user.id
@@ -791,11 +811,12 @@ app.post('/api/tasks', async (c) => {
 
   const now = nowIso();
   const status = body.status || 'todo';
+  const dueDate = body.dueDate ? String(body.dueDate).trim() : null;
   await c.env.DB.prepare(
-    `INSERT INTO tasks (id, user_id, project_id, title, status, priority, created_at, completed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO tasks (id, user_id, project_id, title, status, priority, due_date, created_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(newId('task'), user.id, projectId, title, status, body.priority || 'medium', now, status === 'done' ? now : null)
+    .bind(newId('task'), user.id, projectId, title, status, body.priority || 'medium', dueDate, now, status === 'done' ? now : null)
     .run();
 
   await c.env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?')
@@ -812,15 +833,16 @@ app.patch('/api/tasks/:id', async (c) => {
     .first<TaskRow>();
   if (!existing) return c.json({ error: 'Task not found' }, 404);
 
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, string>;
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, string | null>;
   const now = nowIso();
   const nextStatus = body.status ?? existing.status;
   const completedAt = nextStatus === 'done' ? existing.completed_at || now : null;
+  const nextDueDate = body.dueDate !== undefined ? body.dueDate || null : existing.due_date;
 
   await c.env.DB.prepare(
-    `UPDATE tasks SET title = ?, status = ?, priority = ?, completed_at = ? WHERE id = ? AND user_id = ?`
+    `UPDATE tasks SET title = ?, status = ?, priority = ?, due_date = ?, completed_at = ? WHERE id = ? AND user_id = ?`
   )
-    .bind(body.title ?? existing.title, nextStatus, body.priority ?? existing.priority, completedAt, id, user.id)
+    .bind(body.title ?? existing.title, nextStatus, body.priority ?? existing.priority, nextDueDate, completedAt, id, user.id)
     .run();
 
   await c.env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?')
@@ -864,13 +886,195 @@ app.post('/api/logs', async (c) => {
   return c.json(await buildHubResponse(c.env.DB, user.id), 201);
 });
 
+// --- Weekly Review & Digest ---
+function buildReviewData(hub: Awaited<ReturnType<typeof buildHubResponse>>) {
+  const now = Date.now();
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const blockers = hub.logs.filter((l) => l.type === 'blocker').slice(0, 10);
+  const shippedLast7d = hub.logs.filter(
+    (l) => l.type === 'shipped' && now - new Date(l.createdAt).getTime() <= sevenDaysMs
+  );
+  const staleProjects = hub.projects.filter(
+    (p) => p.status === 'active' && now - new Date(p.updatedAt).getTime() >= sevenDaysMs
+  );
+  const dueTasks = hub.tasks.filter(
+    (t) => t.status !== 'done' && t.dueDate && t.dueDate <= todayStr
+  );
+
+  return { blockers, shippedLast7d, staleProjects, dueTasks };
+}
+
+app.get('/api/review', async (c) => {
+  const user = c.get('user');
+  const hub = await buildHubResponse(c.env.DB, user.id);
+  return c.json(buildReviewData(hub));
+});
+
+app.post('/api/review/send-digest', async (c) => {
+  const user = c.get('user');
+  if (!user.email) {
+    return c.json({ error: 'No email on your account to send digest to.' }, 400);
+  }
+  const hub = await buildHubResponse(c.env.DB, user.id);
+  const review = buildReviewData(hub);
+  const lines = [
+    `Grimm's Hub Weekly Review for @${user.username}`,
+    ``,
+    `Shipped in last 7 days: ${review.shippedLast7d.length}`,
+    ...review.shippedLast7d.slice(0, 5).map((l) => `  • ${l.message}`),
+    ``,
+    `Active Blockers: ${review.blockers.length}`,
+    ...review.blockers.slice(0, 5).map((l) => `  • ${l.message}`),
+    ``,
+    `Stale Active Projects (7d+): ${review.staleProjects.length}`,
+    ...review.staleProjects.map((p) => `  • ${p.name}`),
+    ``,
+    `Due / Overdue Tasks: ${review.dueTasks.length}`,
+    ...review.dueTasks.slice(0, 8).map((t) => `  • [${t.dueDate}] ${t.title}`),
+  ];
+
+  const subject = `Grimm's Hub Weekly Review (${review.shippedLast7d.length} shipped, ${review.staleProjects.length} stale)`;
+  const text = lines.join('\n');
+
+  try {
+    if (c.env.OTP_WEBHOOK_URL) {
+      const r = await fetch(c.env.OTP_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: user.email, subject, text, purpose: 'digest' }),
+      });
+      if (!r.ok) throw new Error(`Webhook error ${r.status}`);
+    } else if (c.env.RESEND_API_KEY) {
+      const r = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${c.env.RESEND_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: c.env.OTP_FROM_EMAIL || "Grimm's Hub <onboarding@resend.dev>",
+          to: [user.email],
+          subject,
+          text,
+        }),
+      });
+      if (!r.ok) throw new Error(`Resend error ${r.status}`);
+    } else {
+      return c.json({ error: 'Email webhook not configured.' }, 503);
+    }
+    return c.json({ ok: true, sentTo: user.email });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Failed to send digest' }, 500);
+  }
+});
+
+// --- Public "Build in Public" Read-Only API ---
+app.get('/api/public/:username', async (c) => {
+  const username = c.req.param('username').trim().toLowerCase();
+  const userRow = await c.env.DB.prepare('SELECT id, username FROM users WHERE username = ?')
+    .bind(username)
+    .first<{ id: string; username: string }>();
+  if (!userRow) return c.json({ error: 'User not found' }, 404);
+
+  const [projRes, taskRes, logRes] = await Promise.all([
+    c.env.DB.prepare('SELECT * FROM projects WHERE user_id = ? AND is_public = 1 ORDER BY updated_at DESC')
+      .bind(userRow.id)
+      .all<ProjectRow>(),
+    c.env.DB.prepare('SELECT * FROM tasks WHERE user_id = ?').bind(userRow.id).all<TaskRow>(),
+    c.env.DB.prepare('SELECT * FROM logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 100')
+      .bind(userRow.id)
+      .all<LogRow>(),
+  ]);
+
+  const publicProjects = (projRes.results || []).map((p) => toCamelProject(p, taskRes.results || []));
+  const publicIds = new Set(publicProjects.map((p) => p.id));
+  const publicLogs = (logRes.results || []).filter((l) => publicIds.has(l.project_id)).map(toCamelLog);
+
+  return c.json({
+    username: userRow.username,
+    projects: publicProjects,
+    logs: publicLogs,
+  });
+});
+
+// --- GitHub Push / PR Webhook Auto-Logging ---
+app.post('/api/webhooks/github/:username', async (c) => {
+  const username = c.req.param('username').trim().toLowerCase();
+  const token =
+    new URL(c.req.url).searchParams.get('token') ||
+    (c.req.header('authorization') || '').replace(/^Bearer\s+/i, '').trim();
+
+  if (!token) return c.json({ error: 'Missing token' }, 401);
+
+  const userRow = await c.env.DB.prepare('SELECT * FROM users WHERE username = ? AND api_token = ?')
+    .bind(username, token)
+    .first<UserRow>();
+  if (!userRow) return c.json({ error: 'Unauthorized' }, 401);
+
+  const event = c.req.header('x-github-event') || 'push';
+  const payload = (await c.req.json().catch(() => ({}))) as {
+    repository?: { html_url?: string; full_name?: string; name?: string };
+    commits?: Array<{ message?: string; id?: string }>;
+    pull_request?: { title?: string; number?: number; merged?: boolean };
+    action?: string;
+    ref?: string;
+  };
+
+  const repoRemote = normalizeGitRemote(payload.repository?.html_url || payload.repository?.full_name || '');
+  if (!repoRemote) return c.json({ ok: true, ignored: 'No repository metadata' });
+
+  const project = await c.env.DB.prepare('SELECT * FROM projects WHERE user_id = ? AND git_remote = ?')
+    .bind(userRow.id, repoRemote)
+    .first<ProjectRow>();
+  if (!project) {
+    return c.json({ ok: true, ignored: `No project matched git_remote ${repoRemote}` });
+  }
+
+  let logType: string | null = null;
+  let message = '';
+
+  if (event === 'push' && payload.commits?.length) {
+    const branch = (payload.ref || '').replace('refs/heads/', '');
+    const latest = payload.commits[payload.commits.length - 1];
+    const firstLine = (latest?.message || '').split('\n')[0];
+    logType = 'update';
+    message = `GitHub push to ${branch || 'repo'} (${payload.commits.length} commit${payload.commits.length > 1 ? 's' : ''}): ${firstLine}`;
+  } else if (event === 'pull_request' && payload.action === 'closed' && payload.pull_request?.merged) {
+    logType = 'shipped';
+    message = `Merged PR #${payload.pull_request.number}: ${payload.pull_request.title}`;
+  }
+
+  if (!logType || !message) {
+    return c.json({ ok: true, ignored: `Event ${event} not logged` });
+  }
+
+  const now = nowIso();
+  await Promise.all([
+    c.env.DB.prepare(
+      `INSERT INTO logs (id, user_id, project_id, source, type, message, created_at)
+       VALUES (?, ?, ?, 'github', ?, ?, ?)`
+    )
+      .bind(newId('log'), userRow.id, project.id, logType, message, now)
+      .run(),
+    c.env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?')
+      .bind(now, project.id, userRow.id)
+      .run(),
+  ]);
+
+  return c.json({ ok: true, logged: true, projectId: project.id });
+});
+
 app.get('/api/mcp-configs', (c) => {
   const user = c.get('user');
   const origin = new URL(c.req.url).origin;
   const mcpUrl = `${origin}/mcp`;
+  const githubWebhookUrl = `${origin}/api/webhooks/github/${user.username}?token=${user.apiToken}`;
   return c.json({
     serverPath: mcpUrl,
     apiToken: user.apiToken,
+    githubWebhookUrl,
     antigravityOrClaudeDesktop: JSON.stringify(
       {
         mcpServers: {
@@ -948,13 +1152,14 @@ const MCP_TOOLS_DEF = [
         title: { type: 'string' },
         priority: { type: 'string', enum: ['high', 'medium', 'low'] },
         status: { type: 'string', enum: ['todo', 'in_progress', 'done'] },
+        dueDate: { type: 'string', description: 'Optional YYYY-MM-DD due date' },
       },
       required: ['projectIdOrSlug', 'title'],
     },
   },
   {
     name: 'update_task',
-    description: 'Update a task status, title, or priority.',
+    description: 'Update a task status, title, priority, or dueDate.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -962,8 +1167,22 @@ const MCP_TOOLS_DEF = [
         status: { type: 'string', enum: ['todo', 'in_progress', 'done'] },
         title: { type: 'string' },
         priority: { type: 'string', enum: ['high', 'medium', 'low'] },
+        dueDate: { type: 'string', description: 'Optional YYYY-MM-DD due date' },
       },
       required: ['taskId'],
+    },
+  },
+  {
+    name: 'update_project_notes',
+    description: 'Replace or append markdown notes / architecture decisions for a project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectIdOrSlug: { type: 'string' },
+        notes: { type: 'string' },
+        append: { type: 'boolean' },
+      },
+      required: ['projectIdOrSlug', 'notes'],
     },
   },
   {
@@ -1130,10 +1349,11 @@ async function runMcpTool(db: D1Database, userId: string, name: string, args: Re
     const now = nowIso();
     const id = newId('task');
     const status = String(args.status || 'todo');
+    const dueDate = args.dueDate ? String(args.dueDate).trim() : null;
     await db
       .prepare(
-        `INSERT INTO tasks (id, user_id, project_id, title, status, priority, created_at, completed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO tasks (id, user_id, project_id, title, status, priority, due_date, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         id,
@@ -1142,6 +1362,7 @@ async function runMcpTool(db: D1Database, userId: string, name: string, args: Re
         String(args.title || ''),
         status,
         String(args.priority || 'medium'),
+        dueDate,
         now,
         status === 'done' ? now : null
       )
@@ -1159,12 +1380,14 @@ async function runMcpTool(db: D1Database, userId: string, name: string, args: Re
     const now = nowIso();
     const nextStatus = String(args.status ?? existing.status);
     const completedAt = nextStatus === 'done' ? existing.completed_at || now : null;
+    const nextDue = args.dueDate !== undefined ? (args.dueDate ? String(args.dueDate) : null) : existing.due_date;
     await db
-      .prepare(`UPDATE tasks SET title = ?, status = ?, priority = ?, completed_at = ? WHERE id = ? AND user_id = ?`)
+      .prepare(`UPDATE tasks SET title = ?, status = ?, priority = ?, due_date = ?, completed_at = ? WHERE id = ? AND user_id = ?`)
       .bind(
         String(args.title ?? existing.title),
         nextStatus,
         String(args.priority ?? existing.priority),
+        nextDue,
         completedAt,
         existing.id,
         userId
@@ -1172,6 +1395,19 @@ async function runMcpTool(db: D1Database, userId: string, name: string, args: Re
       .run();
     await db.prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?').bind(now, existing.project_id, userId).run();
     return { updated: true, id: existing.id, status: nextStatus };
+  }
+
+  if (name === 'update_project_notes') {
+    const project = await findProject(db, userId, String(args.projectIdOrSlug || ''));
+    if (!project) return { error: `Project not found: ${args.projectIdOrSlug}` };
+    const now = nowIso();
+    const incoming = String(args.notes || '');
+    const nextNotes = args.append && project.notes ? `${project.notes}\n\n${incoming}` : incoming;
+    await db
+      .prepare('UPDATE projects SET notes = ?, updated_at = ? WHERE id = ? AND user_id = ?')
+      .bind(nextNotes, now, project.id, userId)
+      .run();
+    return { updated: true, projectId: project.id, notesLength: nextNotes.length };
   }
 
   if (name === 'log_update') {

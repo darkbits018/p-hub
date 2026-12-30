@@ -14,7 +14,7 @@ interface QuickAddModalProps {
     summary: string;
     repoOrPath: string;
   }) => Promise<void>;
-  onCreateTask: (projectId: string, title: string, priority: Priority) => Promise<void>;
+  onCreateTask: (projectId: string, title: string, priority: Priority, dueDate?: string) => Promise<void>;
   onCreateLog: (projectId: string, message: string, type: LogType) => Promise<void>;
 }
 
@@ -39,6 +39,7 @@ export function QuickAddModal({
   // Task fields
   const [taskTitle, setTaskTitle] = useState('');
   const [priority, setPriority] = useState<Priority>('medium');
+  const [dueDate, setDueDate] = useState('');
 
   // Log fields
   const [logMsg, setLogMsg] = useState('');
@@ -56,8 +57,9 @@ export function QuickAddModal({
       setRepoOrPath('');
     } else if (mode === 'task') {
       if (!resolvedProjectId || !taskTitle.trim()) return;
-      await onCreateTask(resolvedProjectId, taskTitle, priority);
+      await onCreateTask(resolvedProjectId, taskTitle, priority, dueDate || undefined);
       setTaskTitle('');
+      setDueDate('');
     } else {
       if (!resolvedProjectId || !logMsg.trim()) return;
       await onCreateLog(resolvedProjectId, logMsg, logType);
@@ -170,32 +172,45 @@ export function QuickAddModal({
             )}
 
             {mode === 'task' && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2 space-y-1.5">
-                  <label className="font-mono-tech text-[11px] uppercase text-[#A39A92]">
-                    Task Title
-                  </label>
-                  <input
-                    required
-                    value={taskTitle}
-                    onChange={(e) => setTaskTitle(e.target.value)}
-                    placeholder="e.g. Ship MCP config to Claude Code"
-                    className="w-full bg-white/5 border border-white/15 rounded-2xl px-4 py-2.5 text-sm text-white outline-none focus:border-white/35"
-                  />
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2 space-y-1.5">
+                    <label className="font-mono-tech text-[11px] uppercase text-[#A39A92]">
+                      Task Title
+                    </label>
+                    <input
+                      required
+                      value={taskTitle}
+                      onChange={(e) => setTaskTitle(e.target.value)}
+                      placeholder="e.g. Ship MCP config to Claude Code"
+                      className="w-full bg-white/5 border border-white/15 rounded-2xl px-4 py-2.5 text-sm text-white outline-none focus:border-white/35"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="font-mono-tech text-[11px] uppercase text-[#A39A92]">
+                      Priority
+                    </label>
+                    <select
+                      value={priority}
+                      onChange={(e) => setPriority(e.target.value as Priority)}
+                      className="w-full bg-white/5 border border-white/15 rounded-2xl px-3.5 py-2.5 text-sm text-white outline-none"
+                    >
+                      <option value="high" className="bg-[#141414]">High</option>
+                      <option value="medium" className="bg-[#141414]">Medium</option>
+                      <option value="low" className="bg-[#141414]">Low</option>
+                    </select>
+                  </div>
                 </div>
                 <div className="space-y-1.5">
                   <label className="font-mono-tech text-[11px] uppercase text-[#A39A92]">
-                    Priority
+                    Due Date (Optional)
                   </label>
-                  <select
-                    value={priority}
-                    onChange={(e) => setPriority(e.target.value as Priority)}
-                    className="w-full bg-white/5 border border-white/15 rounded-2xl px-3.5 py-2.5 text-sm text-white outline-none"
-                  >
-                    <option value="high" className="bg-[#141414]">High</option>
-                    <option value="medium" className="bg-[#141414]">Medium</option>
-                    <option value="low" className="bg-[#141414]">Low</option>
-                  </select>
+                  <input
+                    type="date"
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                    className="w-full bg-white/5 border border-white/15 rounded-2xl px-4 py-2 text-sm text-white outline-none"
+                  />
                 </div>
               </div>
             )}

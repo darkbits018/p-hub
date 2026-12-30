@@ -33,8 +33,10 @@ import { ProjectSheet } from './components/ProjectSheet';
 import { QuickAddModal } from './components/QuickAddModal';
 import { AuthScreen } from './components/AuthScreen';
 import { OnboardingModal } from './components/OnboardingModal';
+import { ReviewView } from './components/ReviewView';
+import { PublicProfile } from './components/PublicProfile';
 
-type Tab = 'overview' | 'projects' | 'tasks' | 'activity';
+type Tab = 'overview' | 'projects' | 'tasks' | 'activity' | 'review';
 
 export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
@@ -136,10 +138,19 @@ export default function App() {
     return hub.projects.filter((p) => p.pillar === pillarFilter);
   }, [hub.projects, pillarFilter]);
 
-  const openTasks = useMemo(
-    () => hub.tasks.filter((t) => t.status !== 'done'),
-    [hub.tasks]
-  );
+  const openTasks = useMemo(() => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    return hub.tasks
+      .filter((t) => t.status !== 'done')
+      .sort((a, b) => {
+        const aDue = a.dueDate && a.dueDate <= todayStr ? 0 : a.dueDate ? 1 : 2;
+        const bDue = b.dueDate && b.dueDate <= todayStr ? 0 : b.dueDate ? 1 : 2;
+        if (aDue !== bDue) return aDue - bDue;
+        if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+        const prioOrder = { high: 0, medium: 1, low: 2 };
+        return prioOrder[a.priority] - prioOrder[b.priority];
+      });
+  }, [hub.tasks]);
 
   const projectMap = useMemo(() => {
     const map = new Map<string, Project>();
@@ -172,11 +183,12 @@ export default function App() {
     });
   };
 
-  const addTask = async (projectId: string, title: string, priority: Priority) => {
+  const addTask = async (projectId: string, title: string, priority: Priority, dueDate?: string) => {
     const res = await fetch('/api/tasks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ projectId, title, priority }),
+      credentials: 'include',
+      body: JSON.stringify({ projectId, title, priority, ...(dueDate ? { dueDate } : {}) }),
     });
     setHub(await res.json());
     toast.success('Task added');
@@ -213,14 +225,18 @@ export default function App() {
     toast.success(`Created ${payload.name}`);
   };
 
-  const updateProjectStatus = async (projectId: string, status: ProjectStatus) => {
+  const updateProject = async (
+    projectId: string,
+    patch: { status?: ProjectStatus; notes?: string; isPublic?: boolean; gitRemote?: string }
+  ) => {
     const res = await fetch(`/api/projects/${projectId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
+      credentials: 'include',
+      body: JSON.stringify(patch),
     });
     setHub(await res.json());
-    toast.success(`Status set to ${status}`);
+    toast.success('Project updated');
   };
 
   const mergeProject = async (sourceId: string, targetProjectId: string) => {
@@ -238,6 +254,12 @@ export default function App() {
   };
 
   const activeFocusProject = hub.projects.find((p) => p.status === 'active') || hub.projects[0];
+
+  const publicMatch =
+    typeof window !== 'undefined' ? window.location.pathname.match(/^\/u\/([a-zA-Z0-9_-]+)\/?$/) : null;
+  if (publicMatch) {
+    return <PublicProfile username={publicMatch[1]} />;
+  }
 
   if (!authChecked) {
     return (
@@ -273,6 +295,7 @@ export default function App() {
                 ['projects', 'Projects'],
                 ['tasks', 'Tasks'],
                 ['activity', 'Activity'],
+                ['review', 'Review'],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -533,6 +556,15 @@ export default function App() {
           </section>
         )}
 
+        {tab === 'review' && (
+          <ReviewView
+            projects={hub.projects}
+            tasks={hub.tasks}
+            logs={hub.logs}
+            onSelectProject={(p) => setSelectedProjectId(p.id)}
+          />
+        )}
+
         {/* Bottom Asymmetric Bento: Tasks + Activity Feed + Heatmap */}
         {(tab === 'overview' || tab === 'tasks' || tab === 'activity') && (
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -564,7 +596,7 @@ export default function App() {
                 </div>
 
                 <div className="space-y-2">
-                  {(tab === 'overview' ? hub.tasks.slice(0, 7) : hub.tasks).map((task) => {
+                  {(tab === 'overview' ? openTasks.slice(0, 7) : hub.tasks).map((task) => {
                     const proj = projectMap.get(task.projectId);
                     const meta = proj ? PILLAR_META[proj.pillar] : PILLAR_META.engineering;
                     const isDone = task.status === 'done';
@@ -602,15 +634,22 @@ export default function App() {
                           </div>
                         </button>
 
-                        <span
-                          className="font-mono-tech text-[10px] px-2.5 py-0.5 rounded-full shrink-0"
-                          style={{
-                            color: meta.color,
-                            backgroundColor: meta.bgSoft,
-                          }}
-                        >
-                          {task.priority}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {task.dueDate && (
+                            <span className="font-mono-tech text-[10px] px-2 py-0.5 rounded-full bg-white/5 text-[#CFC7C0]">
+                              {task.dueDate}
+                            </span>
+                          )}
+                          <span
+                            className="font-mono-tech text-[10px] px-2.5 py-0.5 rounded-full"
+                            style={{
+                              color: meta.color,
+                              backgroundColor: meta.bgSoft,
+                            }}
+                          >
+                            {task.priority}
+                          </span>
+                        </div>
                       </div>
                     );
                   })}
@@ -681,6 +720,7 @@ export default function App() {
       {/* Modals, Sheets & Command Palette */}
       <ProjectSheet
         project={selectedProject}
+        username={authUser.username}
         allProjects={hub.projects}
         tasks={hub.tasks.filter((t) => t.projectId === selectedProject?.id)}
         logs={hub.logs.filter((l) => l.projectId === selectedProject?.id)}
@@ -689,7 +729,7 @@ export default function App() {
         onAddTask={addTask}
         onDeleteTask={deleteTask}
         onAddLog={addLog}
-        onUpdateProjectStatus={updateProjectStatus}
+        onUpdateProject={updateProject}
         onMergeProject={mergeProject}
       />
 

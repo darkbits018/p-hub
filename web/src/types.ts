@@ -3,7 +3,7 @@ export type ProjectStatus = 'active' | 'paused' | 'handed_off' | 'completed';
 export type TaskStatus = 'todo' | 'in_progress' | 'done';
 export type Priority = 'high' | 'medium' | 'low';
 export type LogType = 'update' | 'decision' | 'blocker' | 'shipped';
-export type LogSource = 'web' | 'antigravity' | 'codex' | 'claude-code' | 'mcp';
+export type LogSource = 'web' | 'antigravity' | 'codex' | 'claude-code' | 'mcp' | 'github';
 
 export interface ProjectStats {
   totalCount: number;
@@ -19,7 +19,10 @@ export interface Project {
   status: ProjectStatus;
   summary: string;
   repoOrPath: string;
+  gitRemote?: string;
   conversationId: string;
+  notes?: string;
+  isPublic?: boolean;
   createdAt: string;
   updatedAt: string;
   stats: ProjectStats;
@@ -31,6 +34,7 @@ export interface Task {
   title: string;
   status: TaskStatus;
   priority: Priority;
+  dueDate?: string;
   createdAt: string;
   completedAt?: string;
 }
@@ -61,6 +65,7 @@ export interface AuthUser {
 export interface McpConfigs {
   serverPath: string;
   apiToken?: string;
+  githubWebhookUrl?: string;
   antigravityOrClaudeDesktop: string;
   claudeCodeCli: string;
   codexToml: string;

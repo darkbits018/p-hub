@@ -147,6 +147,26 @@ export function McpModal({ open, onOpenChange, configs, onRotateToken }: McpModa
                 </pre>
               </div>
 
+              {configs.githubWebhookUrl && (
+                <div className="bento-inner p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono-tech text-xs font-semibold text-[#FB7185]">
+                      GITHUB WEBHOOK URL (PUSH & MERGED PR AUTO-LOG)
+                    </span>
+                    <button
+                      onClick={() => copyText('gh', configs.githubWebhookUrl!, 'GitHub Webhook URL')}
+                      className="pressable inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 hover:bg-white/15 text-xs text-white"
+                    >
+                      {copiedKey === 'gh' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedKey === 'gh' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                  <pre className="font-mono-tech text-[11px] text-[#CFC7C0] overflow-x-auto bg-black/40 p-3 rounded-xl border border-white/5">
+                    {configs.githubWebhookUrl}
+                  </pre>
+                </div>
+              )}
+
               {/* Exposed Tools */}
               <div className="space-y-2">
                 <span className="font-mono-tech text-[11px] uppercase tracking-wider text-[#A39A92]">

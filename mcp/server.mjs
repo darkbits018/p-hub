@@ -176,6 +176,7 @@ server.tool(
     title: z.string().min(1),
     priority: PriorityEnum.default('medium'),
     status: TaskStatusEnum.default('todo'),
+    dueDate: z.string().optional(),
   },
   async (args) => {
     if (REMOTE_URL) return callRemote('add_task', args);
@@ -209,6 +210,7 @@ server.tool(
     status: TaskStatusEnum.optional(),
     title: z.string().optional(),
     priority: PriorityEnum.optional(),
+    dueDate: z.string().optional(),
   },
   async (args) => {
     if (REMOTE_URL) return callRemote('update_task', args);
@@ -285,6 +287,28 @@ server.tool(
       if (project) logs = logs.filter((l) => l.projectId === project.id);
     }
     return textResult(logs.slice(0, args.limit));
+  }
+);
+
+server.tool(
+  'update_project_notes',
+  'Replace or append markdown notes / architecture decisions for a project.',
+  {
+    projectIdOrSlug: z.string().min(1),
+    notes: z.string(),
+    append: z.boolean().optional(),
+  },
+  async (args) => {
+    if (REMOTE_URL) return callRemote('update_project_notes', args);
+    const hub = readHub();
+    const project = hub.projects.find(
+      (p) => p.id === args.projectIdOrSlug || p.slug === args.projectIdOrSlug
+    );
+    if (!project) return textResult({ error: `Project not found: ${args.projectIdOrSlug}` });
+    project.notes = args.append && project.notes ? `${project.notes}\n\n${args.notes}` : args.notes;
+    project.updatedAt = nowIso();
+    writeHub(hub);
+    return textResult({ updated: true, projectId: project.id });
   }
 );
 
