@@ -1,14 +1,30 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 
 interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
-  HUB_API_TOKEN?: string;
+  SESSION_SECRET?: string;
+}
+
+interface UserRow {
+  id: string;
+  username: string;
+  password_hash: string;
+  api_token: string;
+  created_at: string;
+}
+
+interface AuthUser {
+  id: string;
+  username: string;
+  apiToken: string;
 }
 
 interface ProjectRow {
   id: string;
+  user_id: string;
   name: string;
   slug: string;
   pillar: string;
@@ -22,6 +38,7 @@ interface ProjectRow {
 
 interface TaskRow {
   id: string;
+  user_id: string;
   project_id: string;
   title: string;
   status: string;
@@ -32,6 +49,7 @@ interface TaskRow {
 
 interface LogRow {
   id: string;
+  user_id: string;
   project_id: string;
   task_id: string | null;
   source: string;
@@ -40,31 +58,279 @@ interface LogRow {
   created_at: string;
 }
 
-const app = new Hono<{ Bindings: Env }>();
+const SESSION_COOKIE = 'phub_session';
+const app = new Hono<{ Bindings: Env; Variables: { user: AuthUser } }>();
 
-app.use('/api/*', cors());
+app.use('/api/*', cors({ origin: (origin) => origin || '*', credentials: true }));
 app.use('/mcp', cors());
 
-// Optional bearer token check when HUB_API_TOKEN secret is configured
-app.use('/mcp', async (c, next) => {
-  const token = c.env.HUB_API_TOKEN;
-  if (!token) return next();
-  const auth = c.req.header('authorization') || '';
-  const apiKey = c.req.header('x-api-key') || '';
-  if (auth === `Bearer ${token}` || apiKey === token) return next();
-  return c.json({ error: 'Unauthorized' }, 401);
-});
+function randomHex(byteLen: number): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 function newId(prefix: string): string {
-  const bytes = new Uint8Array(4);
-  crypto.getRandomValues(bytes);
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${prefix}_${hex}`;
+  return `${prefix}_${randomHex(4)}`;
 }
 
 function nowIso(): string {
   return new Date().toISOString();
 }
+
+function toHex(buf: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function fromHex(hex: string): Uint8Array<ArrayBuffer> {
+  const buf = new ArrayBuffer(hex.length / 2);
+  const out = new Uint8Array(buf);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function hashPassword(password: string): Promise<string> {
+  const salt = randomHex(16);
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, [
+    'deriveBits',
+  ]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: fromHex(salt), iterations: 100000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return `pbkdf2$${salt}$${toHex(bits)}`;
+}
+
+async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'pbkdf2') return false;
+  const [, salt, expectedHex] = parts;
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, [
+    'deriveBits',
+  ]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: fromHex(salt), iterations: 100000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return timingSafeEqual(toHex(bits), expectedHex);
+}
+
+async function signSession(userId: string, secret: string): Promise<string> {
+  const exp = Date.now() + 30 * 24 * 60 * 60 * 1000; // 30 days
+  const payload = `${userId}.${exp}`;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
+  return `${payload}.${toHex(sig)}`;
+}
+
+async function verifySession(token: string, secret: string): Promise<string | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [userId, expStr, sigHex] = parts;
+  if (Number(expStr) < Date.now()) return null;
+  const payload = `${userId}.${expStr}`;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const expectedSig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
+  if (!timingSafeEqual(toHex(expectedSig), sigHex)) return null;
+  return userId;
+}
+
+function getSecret(env: Env): string {
+  return env.SESSION_SECRET || 'phub-dev-secret-set-SESSION_SECRET-in-prod';
+}
+
+async function resolveUserFromRequest(
+  c: { req: { header: (k: string) => string | undefined }; env: Env },
+  cookieToken?: string
+): Promise<AuthUser | null> {
+  const authHeader = c.req.header('authorization') || '';
+  const apiKeyHeader = c.req.header('x-api-key') || '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : apiKeyHeader.trim();
+
+  if (bearer) {
+    const row = await c.env.DB.prepare('SELECT * FROM users WHERE api_token = ?')
+      .bind(bearer)
+      .first<UserRow>();
+    if (row) return { id: row.id, username: row.username, apiToken: row.api_token };
+  }
+
+  if (cookieToken) {
+    const userId = await verifySession(cookieToken, getSecret(c.env));
+    if (userId) {
+      const row = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?')
+        .bind(userId)
+        .first<UserRow>();
+      if (row) return { id: row.id, username: row.username, apiToken: row.api_token };
+    }
+  }
+  return null;
+}
+
+function setSessionCookie(c: Parameters<typeof setCookie>[0], token: string, isHttps: boolean) {
+  setCookie(c, SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: isHttps,
+    path: '/',
+    maxAge: 30 * 24 * 60 * 60,
+  });
+}
+
+// --- Auth Routes ---
+app.post('/api/auth/register', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { username?: string; password?: string };
+  const username = (body.username || '').trim().toLowerCase();
+  const password = body.password || '';
+
+  if (!/^[a-z0-9_-]{3,24}$/.test(username)) {
+    return c.json(
+      { error: 'Username must be 3-24 characters (letters, numbers, _ or -).' },
+      400
+    );
+  }
+  if (password.length < 6) {
+    return c.json({ error: 'Password must be at least 6 characters.' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare('SELECT id FROM users WHERE username = ?')
+    .bind(username)
+    .first();
+  if (existing) {
+    return c.json({ error: 'Username is already taken.' }, 409);
+  }
+
+  const countRow = await c.env.DB.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
+  const isFirstUser = (countRow?.cnt || 0) === 0;
+
+  const userId = newId('usr');
+  const passwordHash = await hashPassword(password);
+  const apiToken = `phub_${randomHex(16)}`;
+  const now = nowIso();
+
+  await c.env.DB.prepare(
+    `INSERT INTO users (id, username, password_hash, api_token, created_at) VALUES (?, ?, ?, ?, ?)`
+  )
+    .bind(userId, username, passwordHash, apiToken, now)
+    .run();
+
+  // Claim pre-seeded projects/tasks/logs for the very first user
+  if (isFirstUser) {
+    await Promise.all([
+      c.env.DB.prepare(`UPDATE projects SET user_id = ? WHERE user_id = 'user_default'`).bind(userId).run(),
+      c.env.DB.prepare(`UPDATE tasks SET user_id = ? WHERE user_id = 'user_default'`).bind(userId).run(),
+      c.env.DB.prepare(`UPDATE logs SET user_id = ? WHERE user_id = 'user_default'`).bind(userId).run(),
+    ]);
+  }
+
+  const token = await signSession(userId, getSecret(c.env));
+  const isHttps = new URL(c.req.url).protocol === 'https:';
+  setSessionCookie(c, token, isHttps);
+
+  return c.json({ user: { id: userId, username, apiToken } }, 201);
+});
+
+app.post('/api/auth/login', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { username?: string; password?: string };
+  const username = (body.username || '').trim().toLowerCase();
+  const password = body.password || '';
+
+  const row = await c.env.DB.prepare('SELECT * FROM users WHERE username = ?')
+    .bind(username)
+    .first<UserRow>();
+  if (!row || !(await verifyPassword(password, row.password_hash))) {
+    return c.json({ error: 'Invalid username or password.' }, 401);
+  }
+
+  const token = await signSession(row.id, getSecret(c.env));
+  const isHttps = new URL(c.req.url).protocol === 'https:';
+  setSessionCookie(c, token, isHttps);
+
+  return c.json({ user: { id: row.id, username: row.username, apiToken: row.api_token } });
+});
+
+app.post('/api/auth/logout', (c) => {
+  deleteCookie(c, SESSION_COOKIE, { path: '/' });
+  return c.json({ ok: true });
+});
+
+app.get('/api/auth/me', async (c) => {
+  const user = await resolveUserFromRequest(c, getCookie(c, SESSION_COOKIE));
+  if (!user) return c.json({ error: 'Unauthorized' }, 401);
+  return c.json({ user });
+});
+
+app.post('/api/auth/rotate-token', async (c) => {
+  const user = await resolveUserFromRequest(c, getCookie(c, SESSION_COOKIE));
+  if (!user) return c.json({ error: 'Unauthorized' }, 401);
+  const newToken = `phub_${randomHex(16)}`;
+  await c.env.DB.prepare('UPDATE users SET api_token = ? WHERE id = ?').bind(newToken, user.id).run();
+  return c.json({ user: { ...user, apiToken: newToken } });
+});
+
+// Protect all data & MCP routes
+app.use('/api/hub', async (c, next) => {
+  const user = await resolveUserFromRequest(c, getCookie(c, SESSION_COOKIE));
+  if (!user) return c.json({ error: 'Unauthorized' }, 401);
+  c.set('user', user);
+  return next();
+});
+app.use('/api/projects*', async (c, next) => {
+  const user = await resolveUserFromRequest(c, getCookie(c, SESSION_COOKIE));
+  if (!user) return c.json({ error: 'Unauthorized' }, 401);
+  c.set('user', user);
+  return next();
+});
+app.use('/api/tasks*', async (c, next) => {
+  const user = await resolveUserFromRequest(c, getCookie(c, SESSION_COOKIE));
+  if (!user) return c.json({ error: 'Unauthorized' }, 401);
+  c.set('user', user);
+  return next();
+});
+app.use('/api/logs*', async (c, next) => {
+  const user = await resolveUserFromRequest(c, getCookie(c, SESSION_COOKIE));
+  if (!user) return c.json({ error: 'Unauthorized' }, 401);
+  c.set('user', user);
+  return next();
+});
+app.use('/api/mcp-configs', async (c, next) => {
+  const user = await resolveUserFromRequest(c, getCookie(c, SESSION_COOKIE));
+  if (!user) return c.json({ error: 'Unauthorized' }, 401);
+  c.set('user', user);
+  return next();
+});
+app.use('/mcp', async (c, next) => {
+  const user = await resolveUserFromRequest(c, getCookie(c, SESSION_COOKIE));
+  if (!user) return c.json({ error: 'Unauthorized: valid Bearer token required' }, 401);
+  c.set('user', user);
+  return next();
+});
 
 function toCamelProject(row: ProjectRow, tasks: TaskRow[]) {
   const pTasks = tasks.filter((t) => t.project_id === row.id);
@@ -113,11 +379,11 @@ function toCamelLog(row: LogRow) {
   };
 }
 
-async function buildHubResponse(db: D1Database) {
+async function buildHubResponse(db: D1Database, userId: string) {
   const [projRes, taskRes, logRes] = await Promise.all([
-    db.prepare('SELECT * FROM projects ORDER BY updated_at DESC').all<ProjectRow>(),
-    db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all<TaskRow>(),
-    db.prepare('SELECT * FROM logs ORDER BY created_at DESC LIMIT 200').all<LogRow>(),
+    db.prepare('SELECT * FROM projects WHERE user_id = ? ORDER BY updated_at DESC').bind(userId).all<ProjectRow>(),
+    db.prepare('SELECT * FROM tasks WHERE user_id = ? ORDER BY created_at DESC').bind(userId).all<TaskRow>(),
+    db.prepare('SELECT * FROM logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 200').bind(userId).all<LogRow>(),
   ]);
 
   const projectRows = projRes.results || [];
@@ -131,12 +397,14 @@ async function buildHubResponse(db: D1Database) {
   };
 }
 
-// REST API
+// --- User-Scoped REST API ---
 app.get('/api/hub', async (c) => {
-  return c.json(await buildHubResponse(c.env.DB));
+  const user = c.get('user');
+  return c.json(await buildHubResponse(c.env.DB, user.id));
 });
 
 app.post('/api/projects', async (c) => {
+  const user = c.get('user');
   const body = (await c.req.json().catch(() => ({}))) as Record<string, string>;
   const name = (body.name || '').trim();
   if (!name) return c.json({ error: 'Project name is required' }, 400);
@@ -149,11 +417,12 @@ app.post('/api/projects', async (c) => {
     .replace(/(^-|-$)/g, '');
 
   await c.env.DB.prepare(
-    `INSERT INTO projects (id, name, slug, pillar, status, summary, repo_or_path, conversation_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO projects (id, user_id, name, slug, pillar, status, summary, repo_or_path, conversation_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       id,
+      user.id,
       name,
       slug,
       body.pillar || 'engineering',
@@ -167,19 +436,20 @@ app.post('/api/projects', async (c) => {
     .run();
 
   await c.env.DB.prepare(
-    `INSERT INTO logs (id, project_id, source, type, message, created_at)
-     VALUES (?, ?, 'web', 'update', ?, ?)`
+    `INSERT INTO logs (id, user_id, project_id, source, type, message, created_at)
+     VALUES (?, ?, ?, 'web', 'update', ?, ?)`
   )
-    .bind(newId('log'), id, `Created project "${name}".`, now)
+    .bind(newId('log'), user.id, id, `Created project "${name}".`, now)
     .run();
 
-  return c.json(await buildHubResponse(c.env.DB), 201);
+  return c.json(await buildHubResponse(c.env.DB, user.id), 201);
 });
 
 app.patch('/api/projects/:id', async (c) => {
+  const user = c.get('user');
   const id = c.req.param('id');
-  const existing = await c.env.DB.prepare('SELECT * FROM projects WHERE id = ?')
-    .bind(id)
+  const existing = await c.env.DB.prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
     .first<ProjectRow>();
   if (!existing) return c.json({ error: 'Project not found' }, 404);
 
@@ -187,7 +457,7 @@ app.patch('/api/projects/:id', async (c) => {
   const now = nowIso();
 
   await c.env.DB.prepare(
-    `UPDATE projects SET name = ?, pillar = ?, status = ?, summary = ?, repo_or_path = ?, updated_at = ? WHERE id = ?`
+    `UPDATE projects SET name = ?, pillar = ?, status = ?, summary = ?, repo_or_path = ?, updated_at = ? WHERE id = ? AND user_id = ?`
   )
     .bind(
       body.name ?? existing.name,
@@ -196,45 +466,56 @@ app.patch('/api/projects/:id', async (c) => {
       body.summary ?? existing.summary,
       body.repoOrPath ?? existing.repo_or_path,
       now,
-      id
+      id,
+      user.id
     )
     .run();
 
-  return c.json(await buildHubResponse(c.env.DB));
+  return c.json(await buildHubResponse(c.env.DB, user.id));
 });
 
 app.delete('/api/projects/:id', async (c) => {
+  const user = c.get('user');
   const id = c.req.param('id');
-  await c.env.DB.prepare('DELETE FROM logs WHERE project_id = ?').bind(id).run();
-  await c.env.DB.prepare('DELETE FROM tasks WHERE project_id = ?').bind(id).run();
-  await c.env.DB.prepare('DELETE FROM projects WHERE id = ?').bind(id).run();
-  return c.json(await buildHubResponse(c.env.DB));
+  await c.env.DB.prepare('DELETE FROM logs WHERE project_id = ? AND user_id = ?').bind(id, user.id).run();
+  await c.env.DB.prepare('DELETE FROM tasks WHERE project_id = ? AND user_id = ?').bind(id, user.id).run();
+  await c.env.DB.prepare('DELETE FROM projects WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+  return c.json(await buildHubResponse(c.env.DB, user.id));
 });
 
 app.post('/api/tasks', async (c) => {
+  const user = c.get('user');
   const body = (await c.req.json().catch(() => ({}))) as Record<string, string>;
   const projectId = body.projectId;
   const title = (body.title || '').trim();
   if (!projectId || !title) {
     return c.json({ error: 'projectId and title are required' }, 400);
   }
+  const project = await c.env.DB.prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?')
+    .bind(projectId, user.id)
+    .first();
+  if (!project) return c.json({ error: 'Project not found' }, 404);
+
   const now = nowIso();
   const status = body.status || 'todo';
   await c.env.DB.prepare(
-    `INSERT INTO tasks (id, project_id, title, status, priority, created_at, completed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO tasks (id, user_id, project_id, title, status, priority, created_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(newId('task'), projectId, title, status, body.priority || 'medium', now, status === 'done' ? now : null)
+    .bind(newId('task'), user.id, projectId, title, status, body.priority || 'medium', now, status === 'done' ? now : null)
     .run();
 
-  await c.env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').bind(now, projectId).run();
-  return c.json(await buildHubResponse(c.env.DB), 201);
+  await c.env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?')
+    .bind(now, projectId, user.id)
+    .run();
+  return c.json(await buildHubResponse(c.env.DB, user.id), 201);
 });
 
 app.patch('/api/tasks/:id', async (c) => {
+  const user = c.get('user');
   const id = c.req.param('id');
-  const existing = await c.env.DB.prepare('SELECT * FROM tasks WHERE id = ?')
-    .bind(id)
+  const existing = await c.env.DB.prepare('SELECT * FROM tasks WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
     .first<TaskRow>();
   if (!existing) return c.json({ error: 'Task not found' }, 404);
 
@@ -244,48 +525,59 @@ app.patch('/api/tasks/:id', async (c) => {
   const completedAt = nextStatus === 'done' ? existing.completed_at || now : null;
 
   await c.env.DB.prepare(
-    `UPDATE tasks SET title = ?, status = ?, priority = ?, completed_at = ? WHERE id = ?`
+    `UPDATE tasks SET title = ?, status = ?, priority = ?, completed_at = ? WHERE id = ? AND user_id = ?`
   )
-    .bind(body.title ?? existing.title, nextStatus, body.priority ?? existing.priority, completedAt, id)
+    .bind(body.title ?? existing.title, nextStatus, body.priority ?? existing.priority, completedAt, id, user.id)
     .run();
 
-  await c.env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ?')
-    .bind(now, existing.project_id)
+  await c.env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?')
+    .bind(now, existing.project_id, user.id)
     .run();
 
-  return c.json(await buildHubResponse(c.env.DB));
+  return c.json(await buildHubResponse(c.env.DB, user.id));
 });
 
 app.delete('/api/tasks/:id', async (c) => {
+  const user = c.get('user');
   const id = c.req.param('id');
-  await c.env.DB.prepare('DELETE FROM tasks WHERE id = ?').bind(id).run();
-  return c.json(await buildHubResponse(c.env.DB));
+  await c.env.DB.prepare('DELETE FROM tasks WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+  return c.json(await buildHubResponse(c.env.DB, user.id));
 });
 
 app.post('/api/logs', async (c) => {
+  const user = c.get('user');
   const body = (await c.req.json().catch(() => ({}))) as Record<string, string>;
   const projectId = body.projectId;
   const message = (body.message || '').trim();
   if (!projectId || !message) {
     return c.json({ error: 'projectId and message are required' }, 400);
   }
+  const project = await c.env.DB.prepare('SELECT id FROM projects WHERE id = ? AND user_id = ?')
+    .bind(projectId, user.id)
+    .first();
+  if (!project) return c.json({ error: 'Project not found' }, 404);
+
   const now = nowIso();
   await c.env.DB.prepare(
-    `INSERT INTO logs (id, project_id, task_id, source, type, message, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO logs (id, user_id, project_id, task_id, source, type, message, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(newId('log'), projectId, body.taskId || null, body.source || 'web', body.type || 'update', message, now)
+    .bind(newId('log'), user.id, projectId, body.taskId || null, body.source || 'web', body.type || 'update', message, now)
     .run();
 
-  await c.env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').bind(now, projectId).run();
-  return c.json(await buildHubResponse(c.env.DB), 201);
+  await c.env.DB.prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?')
+    .bind(now, projectId, user.id)
+    .run();
+  return c.json(await buildHubResponse(c.env.DB, user.id), 201);
 });
 
 app.get('/api/mcp-configs', (c) => {
+  const user = c.get('user');
   const origin = new URL(c.req.url).origin;
   const mcpUrl = `${origin}/mcp`;
   return c.json({
     serverPath: mcpUrl,
+    apiToken: user.apiToken,
     antigravityOrClaudeDesktop: JSON.stringify(
       {
         mcpServers: {
@@ -294,6 +586,7 @@ app.get('/api/mcp-configs', (c) => {
             args: ['W:\\learning-account\\project-hub\\mcp\\server.mjs'],
             env: {
               HUB_API_URL: origin,
+              HUB_API_TOKEN: user.apiToken,
             },
           },
         },
@@ -301,12 +594,12 @@ app.get('/api/mcp-configs', (c) => {
       null,
       2
     ),
-    claudeCodeCli: `claude mcp add --transport http learning-account-hub "${mcpUrl}"`,
-    codexToml: `[mcp_servers.learning-account-hub]\ncommand = "node"\nargs = ["W:\\\\learning-account\\\\project-hub\\\\mcp\\\\server.mjs"]\n\n[mcp_servers.learning-account-hub.env]\nHUB_API_URL = "${origin}"`,
+    claudeCodeCli: `claude mcp add --transport http --header "Authorization: Bearer ${user.apiToken}" learning-account-hub "${mcpUrl}"`,
+    codexToml: `[mcp_servers.learning-account-hub]\ncommand = "node"\nargs = ["W:\\\\learning-account\\\\project-hub\\\\mcp\\\\server.mjs"]\n\n[mcp_servers.learning-account-hub.env]\nHUB_API_URL = "${origin}"\nHUB_API_TOKEN = "${user.apiToken}"`,
   });
 });
 
-// Remote MCP JSON-RPC 2.0 endpoint (Streamable HTTP)
+// --- User-Scoped MCP JSON-RPC 2.0 Endpoint ---
 const MCP_TOOLS_DEF = [
   {
     name: 'get_dashboard_summary',
@@ -407,16 +700,16 @@ const MCP_TOOLS_DEF = [
   },
 ];
 
-async function findProject(db: D1Database, idOrSlug: string): Promise<ProjectRow | null> {
+async function findProject(db: D1Database, userId: string, idOrSlug: string): Promise<ProjectRow | null> {
   return db
-    .prepare('SELECT * FROM projects WHERE id = ? OR slug = ?')
-    .bind(idOrSlug, idOrSlug)
+    .prepare('SELECT * FROM projects WHERE user_id = ? AND (id = ? OR slug = ?)')
+    .bind(userId, idOrSlug, idOrSlug)
     .first<ProjectRow>();
 }
 
-async function runMcpTool(db: D1Database, name: string, args: Record<string, unknown>) {
+async function runMcpTool(db: D1Database, userId: string, name: string, args: Record<string, unknown>) {
   if (name === 'get_dashboard_summary') {
-    const hub = await buildHubResponse(db);
+    const hub = await buildHubResponse(db, userId);
     const totalTasks = hub.tasks.length;
     const doneTasks = hub.tasks.filter((t) => t.status === 'done').length;
     const inProgressTasks = hub.tasks.filter((t) => t.status === 'in_progress').length;
@@ -434,7 +727,7 @@ async function runMcpTool(db: D1Database, name: string, args: Record<string, unk
   }
 
   if (name === 'list_projects') {
-    const hub = await buildHubResponse(db);
+    const hub = await buildHubResponse(db, userId);
     let list = hub.projects;
     if (args.status) list = list.filter((p) => p.status === args.status);
     if (args.pillar) list = list.filter((p) => p.pillar === args.pillar);
@@ -442,9 +735,9 @@ async function runMcpTool(db: D1Database, name: string, args: Record<string, unk
   }
 
   if (name === 'get_project') {
-    const project = await findProject(db, String(args.idOrSlug || ''));
+    const project = await findProject(db, userId, String(args.idOrSlug || ''));
     if (!project) return { error: `Project not found: ${args.idOrSlug}` };
-    const hub = await buildHubResponse(db);
+    const hub = await buildHubResponse(db, userId);
     const proj = hub.projects.find((p) => p.id === project.id);
     return {
       project: proj,
@@ -464,13 +757,13 @@ async function runMcpTool(db: D1Database, name: string, args: Record<string, unk
         .replace(/(^-|-$)/g, '');
     const now = nowIso();
     const existing = args.id
-      ? await findProject(db, String(args.id))
-      : await findProject(db, resolvedSlug);
+      ? await findProject(db, userId, String(args.id))
+      : await findProject(db, userId, resolvedSlug);
 
     if (existing) {
       await db
         .prepare(
-          `UPDATE projects SET name = ?, pillar = ?, status = ?, summary = ?, repo_or_path = ?, conversation_id = ?, updated_at = ? WHERE id = ?`
+          `UPDATE projects SET name = ?, pillar = ?, status = ?, summary = ?, repo_or_path = ?, conversation_id = ?, updated_at = ? WHERE id = ? AND user_id = ?`
         )
         .bind(
           pName,
@@ -480,7 +773,8 @@ async function runMcpTool(db: D1Database, name: string, args: Record<string, unk
           String(args.repoOrPath ?? existing.repo_or_path),
           String(args.conversationId ?? existing.conversation_id),
           now,
-          existing.id
+          existing.id,
+          userId
         )
         .run();
       return { updated: true, id: existing.id, slug: existing.slug };
@@ -489,11 +783,12 @@ async function runMcpTool(db: D1Database, name: string, args: Record<string, unk
     const id = String(args.id || newId('proj'));
     await db
       .prepare(
-        `INSERT INTO projects (id, name, slug, pillar, status, summary, repo_or_path, conversation_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO projects (id, user_id, name, slug, pillar, status, summary, repo_or_path, conversation_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         id,
+        userId,
         pName,
         resolvedSlug,
         String(args.pillar || 'engineering'),
@@ -509,18 +804,19 @@ async function runMcpTool(db: D1Database, name: string, args: Record<string, unk
   }
 
   if (name === 'add_task') {
-    const project = await findProject(db, String(args.projectIdOrSlug || ''));
+    const project = await findProject(db, userId, String(args.projectIdOrSlug || ''));
     if (!project) return { error: `Project not found: ${args.projectIdOrSlug}` };
     const now = nowIso();
     const id = newId('task');
     const status = String(args.status || 'todo');
     await db
       .prepare(
-        `INSERT INTO tasks (id, project_id, title, status, priority, created_at, completed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO tasks (id, user_id, project_id, title, status, priority, created_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         id,
+        userId,
         project.id,
         String(args.title || ''),
         status,
@@ -529,45 +825,47 @@ async function runMcpTool(db: D1Database, name: string, args: Record<string, unk
         status === 'done' ? now : null
       )
       .run();
-    await db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').bind(now, project.id).run();
+    await db.prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?').bind(now, project.id, userId).run();
     return { created: true, id, projectId: project.id };
   }
 
   if (name === 'update_task') {
     const existing = await db
-      .prepare('SELECT * FROM tasks WHERE id = ?')
-      .bind(String(args.taskId || ''))
+      .prepare('SELECT * FROM tasks WHERE id = ? AND user_id = ?')
+      .bind(String(args.taskId || ''), userId)
       .first<TaskRow>();
     if (!existing) return { error: `Task not found: ${args.taskId}` };
     const now = nowIso();
     const nextStatus = String(args.status ?? existing.status);
     const completedAt = nextStatus === 'done' ? existing.completed_at || now : null;
     await db
-      .prepare(`UPDATE tasks SET title = ?, status = ?, priority = ?, completed_at = ? WHERE id = ?`)
+      .prepare(`UPDATE tasks SET title = ?, status = ?, priority = ?, completed_at = ? WHERE id = ? AND user_id = ?`)
       .bind(
         String(args.title ?? existing.title),
         nextStatus,
         String(args.priority ?? existing.priority),
         completedAt,
-        existing.id
+        existing.id,
+        userId
       )
       .run();
-    await db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').bind(now, existing.project_id).run();
+    await db.prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?').bind(now, existing.project_id, userId).run();
     return { updated: true, id: existing.id, status: nextStatus };
   }
 
   if (name === 'log_update') {
-    const project = await findProject(db, String(args.projectIdOrSlug || ''));
+    const project = await findProject(db, userId, String(args.projectIdOrSlug || ''));
     if (!project) return { error: `Project not found: ${args.projectIdOrSlug}` };
     const now = nowIso();
     const id = newId('log');
     await db
       .prepare(
-        `INSERT INTO logs (id, project_id, task_id, source, type, message, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO logs (id, user_id, project_id, task_id, source, type, message, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         id,
+        userId,
         project.id,
         args.taskId ? String(args.taskId) : null,
         String(args.source || 'mcp'),
@@ -576,16 +874,16 @@ async function runMcpTool(db: D1Database, name: string, args: Record<string, unk
         now
       )
       .run();
-    await db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').bind(now, project.id).run();
+    await db.prepare('UPDATE projects SET updated_at = ? WHERE id = ? AND user_id = ?').bind(now, project.id, userId).run();
     return { created: true, id, projectId: project.id };
   }
 
   if (name === 'get_activity_feed') {
     const limit = Math.min(100, Math.max(1, Number(args.limit || 20)));
-    const hub = await buildHubResponse(db);
+    const hub = await buildHubResponse(db, userId);
     let logs = hub.logs;
     if (args.projectIdOrSlug) {
-      const project = await findProject(db, String(args.projectIdOrSlug));
+      const project = await findProject(db, userId, String(args.projectIdOrSlug));
       if (project) logs = logs.filter((l) => l.projectId === project.id);
     }
     return logs.slice(0, limit);
@@ -595,6 +893,7 @@ async function runMcpTool(db: D1Database, name: string, args: Record<string, unk
 }
 
 app.post('/mcp', async (c) => {
+  const user = c.get('user');
   const rpc = (await c.req.json().catch(() => null)) as {
     jsonrpc?: string;
     id?: string | number | null;
@@ -633,7 +932,7 @@ app.post('/mcp', async (c) => {
     const toolName = String(params.name || '');
     const args = (params.arguments || {}) as Record<string, unknown>;
     try {
-      const result = await runMcpTool(c.env.DB, toolName, args);
+      const result = await runMcpTool(c.env.DB, user.id, toolName, args);
       return c.json({
         jsonrpc: '2.0',
         id,

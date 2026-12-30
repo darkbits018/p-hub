@@ -8,6 +8,7 @@ interface McpModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   configs: McpConfigs | null;
+  onRotateToken?: () => Promise<void>;
 }
 
 const MCP_TOOLS = [
@@ -21,7 +22,7 @@ const MCP_TOOLS = [
   ['get_activity_feed', 'Fetch latest cross-project updates'],
 ];
 
-export function McpModal({ open, onOpenChange, configs }: McpModalProps) {
+export function McpModal({ open, onOpenChange, configs, onRotateToken }: McpModalProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const copyText = async (key: string, value: string, label: string) => {
@@ -57,6 +58,36 @@ export function McpModal({ open, onOpenChange, configs }: McpModalProps) {
 
           {configs ? (
             <div className="space-y-5 mt-5">
+              {configs.apiToken && (
+                <div className="bento-inner p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="font-mono-tech text-[10px] uppercase tracking-wider text-[#A39A92]">
+                      YOUR PERSONAL MCP TOKEN
+                    </span>
+                    <div className="font-mono-tech text-xs text-white truncate mt-0.5">
+                      {configs.apiToken}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => copyText('tok', configs.apiToken!, 'MCP Token')}
+                      className="pressable inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 hover:bg-white/15 text-xs text-white"
+                    >
+                      {copiedKey === 'tok' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedKey === 'tok' ? 'Copied' : 'Copy'}
+                    </button>
+                    {onRotateToken && (
+                      <button
+                        onClick={onRotateToken}
+                        className="pressable px-3 py-1 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs text-rose-300"
+                      >
+                        Rotate
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Antigravity / Claude Desktop */}
               <div className="bento-inner p-4 space-y-2">
                 <div className="flex items-center justify-between">

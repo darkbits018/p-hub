@@ -6,12 +6,14 @@ import {
   Command as CommandIcon,
   FolderKanban,
   Layers,
+  LogOut,
   Plus,
   Terminal,
   Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
+  AuthUser,
   HubData,
   LogType,
   McpConfigs,
@@ -28,10 +30,13 @@ import { McpModal } from './components/McpModal';
 import { CommandPalette } from './components/CommandPalette';
 import { ProjectSheet } from './components/ProjectSheet';
 import { QuickAddModal } from './components/QuickAddModal';
+import { AuthScreen } from './components/AuthScreen';
 
 type Tab = 'overview' | 'projects' | 'tasks' | 'activity';
 
 export default function App() {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [hub, setHub] = useState<HubData>({ projects: [], tasks: [], logs: [] });
   const [mcpConfigs, setMcpConfigs] = useState<McpConfigs | null>(null);
   const [tab, setTab] = useState<Tab>('overview');
@@ -43,20 +48,58 @@ export default function App() {
   const [quickAddMode, setQuickAddMode] = useState<'project' | 'task' | 'log'>('task');
 
   const fetchHub = useCallback(async () => {
-    const res = await fetch('/api/hub');
+    const res = await fetch('/api/hub', { credentials: 'include' });
+    if (res.status === 401) {
+      setAuthUser(null);
+      return;
+    }
     const data = (await res.json()) as HubData;
     setHub(data);
   }, []);
 
+  const fetchMcpConfigs = useCallback(async () => {
+    const res = await fetch('/api/mcp-configs', { credentials: 'include' });
+    if (res.ok) {
+      setMcpConfigs((await res.json()) as McpConfigs);
+    }
+  }, []);
+
   useEffect(() => {
+    fetch('/api/auth/me', { credentials: 'include' })
+      .then(async (r) => {
+        if (r.ok) {
+          const data = (await r.json()) as { user: AuthUser };
+          setAuthUser(data.user);
+        }
+      })
+      .finally(() => setAuthChecked(true));
+  }, []);
+
+  useEffect(() => {
+    if (!authUser) return;
     fetchHub();
-    fetch('/api/mcp-configs')
-      .then((r) => r.json())
-      .then((d) => setMcpConfigs(d))
-      .catch(() => {});
+    fetchMcpConfigs();
     const interval = setInterval(fetchHub, 8000);
     return () => clearInterval(interval);
-  }, [fetchHub]);
+  }, [authUser, fetchHub, fetchMcpConfigs]);
+
+  const handleLogout = async () => {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+    setAuthUser(null);
+    setHub({ projects: [], tasks: [], logs: [] });
+    setSelectedProjectId(null);
+    toast('Signed out');
+  };
+
+  const handleRotateToken = async () => {
+    const res = await fetch('/api/auth/rotate-token', { method: 'POST', credentials: 'include' });
+    if (res.ok) {
+      const data = (await res.json()) as { user: AuthUser };
+      setAuthUser(data.user);
+      await fetchMcpConfigs();
+      toast.success('Rotated MCP token — update your agent configs');
+    }
+  };
 
   const selectedProject = useMemo(
     () => hub.projects.find((p) => p.id === selectedProjectId) || null,
@@ -179,6 +222,18 @@ export default function App() {
 
   const activeFocusProject = hub.projects.find((p) => p.status === 'active') || hub.projects[0];
 
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#070605] flex items-center justify-center font-mono-tech text-xs text-[#A39A92]">
+        LOADING HUB...
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return <AuthScreen onAuthenticated={(user) => setAuthUser(user)} />;
+  }
+
   return (
     <div className="min-h-screen bg-[#070605] text-white pb-16">
       {/* Floating Translucent Pill Top Navigation */}
@@ -241,6 +296,14 @@ export default function App() {
             >
               <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
               Add
+            </button>
+            <button
+              onClick={handleLogout}
+              title={`Signed in as @${authUser.username} — Sign out`}
+              className="pressable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-[#CFC7C0]"
+            >
+              <span className="font-mono-tech text-[11px]">@{authUser.username}</span>
+              <LogOut className="w-3.5 h-3.5 text-[#A39A92]" />
             </button>
           </div>
         </div>
@@ -604,7 +667,12 @@ export default function App() {
         onUpdateProjectStatus={updateProjectStatus}
       />
 
-      <McpModal open={mcpOpen} onOpenChange={setMcpOpen} configs={mcpConfigs} />
+      <McpModal
+        open={mcpOpen}
+        onOpenChange={setMcpOpen}
+        configs={mcpConfigs}
+        onRotateToken={handleRotateToken}
+      />
 
       <QuickAddModal
         open={quickAddOpen}

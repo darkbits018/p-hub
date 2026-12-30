@@ -51,8 +51,15 @@ export interface HubData {
   logs: LogEntry[];
 }
 
+export interface AuthUser {
+  id: string;
+  username: string;
+  apiToken: string;
+}
+
 export interface McpConfigs {
   serverPath: string;
+  apiToken?: string;
   antigravityOrClaudeDesktop: string;
   claudeCodeCli: string;
   codexToml: string;
