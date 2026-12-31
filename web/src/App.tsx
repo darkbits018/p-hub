@@ -35,12 +35,14 @@ import { AuthScreen } from './components/AuthScreen';
 import { OnboardingModal } from './components/OnboardingModal';
 import { ReviewView } from './components/ReviewView';
 import { PublicProfile } from './components/PublicProfile';
+import { LandingPage } from './components/LandingPage';
 
 type Tab = 'overview' | 'projects' | 'tasks' | 'activity' | 'review';
 
 export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [authViewMode, setAuthViewMode] = useState<'landing' | 'login' | 'register'>('landing');
   const [hub, setHub] = useState<HubData>({ projects: [], tasks: [], logs: [] });
   const [mcpConfigs, setMcpConfigs] = useState<McpConfigs | null>(null);
   const [tab, setTab] = useState<Tab>('overview');
@@ -270,7 +272,16 @@ export default function App() {
   }
 
   if (!authUser) {
-    return <AuthScreen onAuthenticated={(user) => setAuthUser(user)} />;
+    if (authViewMode === 'landing') {
+      return <LandingPage onGetStarted={(mode) => setAuthViewMode(mode)} />;
+    }
+    return (
+      <AuthScreen
+        initialMode={authViewMode}
+        onBack={() => setAuthViewMode('landing')}
+        onAuthenticated={(user) => setAuthUser(user)}
+      />
+    );
   }
 
   return (

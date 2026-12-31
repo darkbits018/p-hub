@@ -4,11 +4,13 @@ import { toast } from 'sonner';
 import type { AuthUser } from '../types';
 
 interface AuthScreenProps {
+  initialMode?: 'login' | 'register';
+  onBack?: () => void;
   onAuthenticated: (user: AuthUser) => void;
 }
 
-export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
-  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
+export function AuthScreen({ initialMode = 'login', onBack, onAuthenticated }: AuthScreenProps) {
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>(initialMode);
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [otp, setOtp] = useState('');
@@ -102,16 +104,27 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
       />
 
       <div className="relative w-full max-w-md bento-card p-7 sm:p-8 space-y-6 shadow-2xl">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-[#10B981]/15 border border-[#10B981]/40 flex items-center justify-center text-[#10B981]">
-            <Layers className="w-5 h-5" />
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-[#10B981]/15 border border-[#10B981]/40 flex items-center justify-center text-[#10B981]">
+              <Layers className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-white">Grimm's Hub</h1>
+              <p className="font-mono-tech text-[11px] text-[#A39A92]">
+                ISOLATED WORKSPACES · MCP SYNC
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-xl font-bold text-white">Grimm's Hub</h1>
-            <p className="font-mono-tech text-[11px] text-[#A39A92]">
-              ISOLATED WORKSPACES · MCP SYNC
-            </p>
-          </div>
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="pressable font-mono-tech text-[11px] px-3 py-1 rounded-full bg-white/5 hover:bg-white/10 text-[#CFC7C0]"
+            >
+              ← Back
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1 bg-white/5 p-1 rounded-full border border-white/10">
