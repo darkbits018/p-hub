@@ -263,6 +263,19 @@ export default function App() {
     return <PublicProfile username={publicMatch[1]} />;
   }
 
+  const isLandingRoute =
+    typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/landing';
+  if (isLandingRoute) {
+    return (
+      <LandingPage
+        onGetStarted={(mode) => {
+          window.history.pushState({}, '', '/');
+          setAuthViewMode(mode);
+        }}
+      />
+    );
+  }
+
   if (!authChecked) {
     return (
       <div className="min-h-screen bg-[#070605] flex items-center justify-center font-mono-tech text-xs text-[#A39A92]">
